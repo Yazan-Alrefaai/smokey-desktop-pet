@@ -1,3 +1,10 @@
 preview_render
 Smokey.app/
-.build/
+.DS_Store
+
+# Windows/.NET build output
+windows/bin/
+windows/obj/
+*.user
+*.suo
+*.pdb

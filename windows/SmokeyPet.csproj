@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Smokey.ico</ApplicationIcon>
+    <AssemblyName>SmokeyPet</AssemblyName>
+    <RootNamespace>SmokeyPet</RootNamespace>
+    <Version>2.0.0</Version>
+    <Authors>Smokey Pet</Authors>
+    <Description>A smart, friendly cross-platform desktop cat for Windows.</Description>
+    <DebugType>embedded</DebugType>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+</Project>

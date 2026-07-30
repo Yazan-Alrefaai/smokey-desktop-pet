@@ -1,69 +1,82 @@
-# Smokey
+# Smokey Desktop Pet
 
-A small, native macOS desktop cat inspired by the real Smokey.
+Smokey is a friendly grey-and-white desktop cat for **macOS and Windows**. Both
+versions share the same personality and core behavior: walking, napping,
+pointer awareness, speech bubbles, screen-edge climbing, app-window adventures,
+drag/drop physics, and local controls.
 
-![Smokey's walking and idle poses](preview.png)
+![Smokey pose sheet](preview.png)
 
-He wanders along the bottom of the screen, pauses to breathe, blinks, twitches
-his ears, swishes his fluffy white-tipped tail, and reacts when you pick him up.
-His grey-and-white longhair coat is drawn entirely with Core Graphics.
+## Features
 
-**No network, no API, no tokens.** He is drawn procedurally with Core Graphics
-and driven by a timer. Verified: the running process holds zero internet
-sockets. He costs electricity and nothing else.
+- Walks, pauses, naps, blinks, twitches his ears, and swishes his tail.
+- Notices the pointer, looks toward it, and says hello when it comes close.
+- Climbs both sides of the desktop, crosses the top edge, and climbs down.
+- Finds suitable visible application windows, climbs their borders, walks
+  across their top edge, and returns to the desktop.
+- Reacts to clicks with a hop and can be picked up, dragged, and dropped.
+- Keeps transparent window regions click-through so normal work stays usable.
+- Offers speed, pause, window-exploration, startup, and quit controls from the
+  macOS menu-bar item or Windows system-tray icon.
+- Runs fully offline: no account, API, network connection, telemetry, or tokens.
 
-## Run
-
-```bash
-./build.sh && open Smokey.app
-```
-
-Double-click `Smokey.app` afterwards. No Dock icon and no menu bar — he's a
-background ornament (`LSUIElement`).
-
-Requires macOS 12 or later and the Xcode Command Line Tools (`xcode-select
---install`) to build.
-
-## Interacting
+## Controls
 
 | Action | Result |
 |---|---|
-| Click | small startled hop |
-| Drag | pick him up; he falls and lands when released |
-| Right-click | menu → **Quit Smokey** |
+| Click Smokey | Hop and react |
+| Drag Smokey | Pick up and drop with gravity |
+| Right-click Smokey | Open the control menu |
+| Tray/menu-bar item | Say hello, come here, pause, speed, startup, quit |
 
-Only the cat is clickable; the rest of the window is click-through, so he never
-gets between you and your work. He also never takes keyboard focus.
+App-window exploration can be disabled while keeping screen-edge climbing.
 
-## Cost
+## macOS
 
-~12% of one core, ~35 MB. Redrawing a transparent always-on-top window is the
-floor here; most of the original cost was rebuilding fur outlines and
-allocating colours every frame, which are now cached (see `Shapes`, `CC`,
-`Grad` in `Cat.swift`). Runs at 30fps deliberately.
-
-## Files
-
-| File | |
-|---|---|
-| `Cat.swift` | procedural artwork, interactions, and animation |
-| `main.swift` | window + app bootstrap |
-| `preview/main.swift` | renders `preview.png`, a contact sheet of poses |
-| `build.sh` | builds `Smokey.app` |
-
-To check artwork changes without launching him:
+Requirements: macOS 12 or newer and the Xcode Command Line Tools.
 
 ```bash
-mkdir -p .build/module-cache
-swiftc -swift-version 5 -module-cache-path .build/module-cache \
-  Cat.swift preview/main.swift -o preview_render && ./preview_render
+chmod +x build.sh
+./build.sh
+open Smokey.app
 ```
 
-## Starting him at login
+The app is built as a menu-bar accessory with no Dock icon. The **Start Smokey
+with macOS** toggle is available on macOS 13 and newer.
 
-Not configured. To do it yourself: System Settings → General → Login Items →
-**+** → pick `Smokey.app`.
+Render the pose sheet without launching the app:
 
-## License
+```bash
+swiftc -swift-version 5 Cat.swift preview/main.swift -o preview_render
+./preview_render
+```
 
-MIT
+## Windows
+
+Requirements for development: Windows 10/11 and the .NET 8 SDK.
+
+```powershell
+dotnet run --project .\windows\SmokeyPet.csproj
+```
+
+Create a single-file 64-bit build:
+
+```powershell
+dotnet publish .\windows\SmokeyPet.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=true
+```
+
+The Windows app has no taskbar button. Use Smokey's cat-face icon in the system
+tray for controls.
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `Cat.swift`, `main.swift`, `build.sh` | Native macOS app |
+| `preview/` | macOS artwork preview renderer |
+| `windows/` | Native Windows WPF app |
+| `.github/workflows/build.yml` | macOS and Windows CI artifacts |
+
+The two apps use native platform APIs and procedural/vector artwork. No external
+runtime service or image asset pipeline is required.

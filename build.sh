@@ -8,9 +8,9 @@ APP="Smokey.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
-mkdir -p .build/module-cache
-swiftc -swift-version 5 -module-cache-path .build/module-cache \
-    -O Cat.swift main.swift -o "$APP/Contents/MacOS/Smokey"
+swiftc -swift-version 5 -O Cat.swift main.swift \
+  -framework Cocoa -framework ServiceManagement \
+  -o "$APP/Contents/MacOS/Smokey"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -21,8 +21,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key>       <string>Smokey</string>
     <key>CFBundleExecutable</key>        <string>Smokey</string>
     <key>CFBundleIdentifier</key>        <string>local.smokey.pet</string>
-    <key>CFBundleVersion</key>           <string>1.1</string>
-    <key>CFBundleShortVersionString</key><string>1.1</string>
+    <key>CFBundleVersion</key>           <string>2.0</string>
+    <key>CFBundleShortVersionString</key><string>2.0</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>
     <key>LSMinimumSystemVersion</key>    <string>12.0</string>
     <key>LSUIElement</key>               <true/>
