@@ -1,0 +1,53 @@
+name: Build Smokey
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app bundle
+        run: |
+          chmod +x build.sh
+          ./build.sh
+      - name: Render pose sheet
+        run: |
+          swiftc -swift-version 5 Cat.swift preview/main.swift -o preview_render
+          ./preview_render
+      - name: Archive app bundle
+        run: ditto -c -k --sequesterRsrc --keepParent Smokey.app Smokey-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smokey-macOS
+          path: Smokey-macOS.zip
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Restore
+        run: dotnet restore .\windows\SmokeyPet.csproj
+      - name: Build
+        run: dotnet build .\windows\SmokeyPet.csproj -c Release --no-restore
+      - name: Publish single-file app
+        run: >-
+          dotnet publish .\windows\SmokeyPet.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -o .\artifacts\windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smokey-Windows-x64
+          path: .\artifacts\windows\SmokeyPet.exe
