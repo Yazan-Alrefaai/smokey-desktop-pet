@@ -1,0 +1,866 @@
+import Cocoa
+
+// Smokey: a grey-and-white longhair who walks along the bottom of the screen.
+// Everything is drawn procedurally — no image assets, no network, no model calls.
+
+// MARK: - Geometry (view space, origin bottom-left, cat faces right)
+
+let canvas: CGFloat = 140
+
+private let pawY: CGFloat = 28          // where the paws plant
+
+private let headCX: CGFloat = 97, headCY: CGFloat = 78
+private let headR: CGFloat = 17
+
+private let tailRoot = CGPoint(x: 32, y: 62)
+
+/// Torso outline, clockwise from the rear. Fur is added along this outline,
+/// so the silhouette stays cat-shaped instead of being an ellipse in a wig.
+private let torso: [CGPoint] = [
+    CGPoint(x: 30, y: 64),   // rear
+    CGPoint(x: 37, y: 78),   // hip
+    CGPoint(x: 58, y: 75),   // dip along the back
+    CGPoint(x: 77, y: 79),   // shoulder
+    CGPoint(x: 89, y: 70),   // neck
+    CGPoint(x: 92, y: 56),   // chest
+    CGPoint(x: 84, y: 46),   // front of the belly
+    CGPoint(x: 60, y: 43),   // belly
+    CGPoint(x: 42, y: 47),   // rear of the belly
+]
+
+// MARK: - Palette (sampled from Smokey)
+
+private let furGrey       = NSColor(srgbRed: 0.45, green: 0.46, blue: 0.51, alpha: 1)
+private let furGreyDark   = NSColor(srgbRed: 0.31, green: 0.32, blue: 0.37, alpha: 1)
+private let furGreyLight  = NSColor(srgbRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
+private let furSilver     = NSColor(srgbRed: 0.76, green: 0.77, blue: 0.80, alpha: 1)
+private let furWhite      = NSColor(srgbRed: 0.97, green: 0.96, blue: 0.94, alpha: 1)
+private let furWhiteShade = NSColor(srgbRed: 0.87, green: 0.86, blue: 0.83, alpha: 1)
+private let nosePink      = NSColor(srgbRed: 0.90, green: 0.62, blue: 0.64, alpha: 1)
+private let earPink       = NSColor(srgbRed: 0.83, green: 0.62, blue: 0.62, alpha: 1)
+private let eyeGold       = NSColor(srgbRed: 0.68, green: 0.71, blue: 0.38, alpha: 1)
+private let eyeGoldDeep   = NSColor(srgbRed: 0.49, green: 0.53, blue: 0.25, alpha: 1)
+private let ink           = NSColor(srgbRed: 0.13, green: 0.12, blue: 0.12, alpha: 1)
+
+// MARK: - Path helpers
+
+private func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+    CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+}
+
+/// A closed curve threaded smoothly through `pts`.
+private func smoothClosedPath(_ pts: [CGPoint]) -> CGPath {
+    let p = CGMutablePath()
+    guard pts.count > 2 else { return p }
+    p.move(to: midpoint(pts[pts.count - 1], pts[0]))
+    for i in 0..<pts.count {
+        let cur = pts[i]
+        p.addQuadCurve(to: midpoint(cur, pts[(i + 1) % pts.count]), control: cur)
+    }
+    p.closeSubpath()
+    return p
+}
+
+/// Walks a closed polyline and returns `count` points spaced evenly along it.
+private func resampleClosed(_ pts: [CGPoint], count: Int) -> [CGPoint] {
+    var seg: [(CGPoint, CGPoint, CGFloat)] = []
+    var total: CGFloat = 0
+    for i in 0..<pts.count {
+        let a = pts[i], b = pts[(i + 1) % pts.count]
+        let d = hypot(b.x - a.x, b.y - a.y)
+        seg.append((a, b, d))
+        total += d
+    }
+    guard total > 0 else { return pts }
+
+    var out: [CGPoint] = []
+    out.reserveCapacity(count)
+    var si = 0
+    var walked: CGFloat = 0
+    for i in 0..<count {
+        let target = CGFloat(i) / CGFloat(count) * total
+        while si < seg.count - 1 && walked + seg[si].2 < target {
+            walked += seg[si].2
+            si += 1
+        }
+        let (a, b, d) = seg[si]
+        let f = d > 0 ? (target - walked) / d : 0
+        out.append(CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f))
+    }
+    return out
+}
+
+/// Pushes each point of a closed outline out along its own normal by a sine
+/// wave. Applied to any silhouette, this reads as long fur.
+private func furred(_ outline: [CGPoint], bumps: CGFloat, amp: CGFloat,
+                    phase: CGFloat = 0, samples: Int = 96) -> CGPath {
+    let pts = resampleClosed(outline, count: samples)
+    var cx: CGFloat = 0, cy: CGFloat = 0
+    for p in pts { cx += p.x; cy += p.y }
+    cx /= CGFloat(pts.count); cy /= CGFloat(pts.count)
+
+    var out: [CGPoint] = []
+    out.reserveCapacity(pts.count)
+    for i in 0..<pts.count {
+        let prev = pts[(i - 1 + pts.count) % pts.count]
+        let next = pts[(i + 1) % pts.count]
+        var nx = next.y - prev.y
+        var ny = -(next.x - prev.x)
+        let len = hypot(nx, ny)
+        if len > 0 { nx /= len; ny /= len }
+        // make sure the normal points away from the centre
+        if nx * (pts[i].x - cx) + ny * (pts[i].y - cy) < 0 { nx = -nx; ny = -ny }
+        let d = sin(CGFloat(i) / CGFloat(pts.count) * .pi * 2 * bumps + phase) * amp
+        out.append(CGPoint(x: pts[i].x + nx * d, y: pts[i].y + ny * d))
+    }
+    return smoothClosedPath(out)
+}
+
+/// Convenience: a furred ellipse, for the head and the softer white patches.
+private func furredOval(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat,
+                        bumps: CGFloat, amp: CGFloat, phase: CGFloat = 0) -> CGPath {
+    var pts: [CGPoint] = []
+    for i in 0..<48 {
+        let th = CGFloat(i) / 48 * .pi * 2
+        pts.append(CGPoint(x: cx + cos(th) * rx, y: cy + sin(th) * ry))
+    }
+    return furred(pts, bumps: bumps, amp: amp, phase: phase, samples: 96)
+}
+
+private func cubicPoint(_ t: CGFloat, _ p0: CGPoint, _ p1: CGPoint,
+                        _ p2: CGPoint, _ p3: CGPoint) -> CGPoint {
+    let u = 1 - t
+    let a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t
+    return CGPoint(x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+                   y: a * p0.y + b * p1.y + c * p2.y + d * p3.y)
+}
+
+private func rotated(_ p: CGPoint, around o: CGPoint, by a: CGFloat) -> CGPoint {
+    let dx = p.x - o.x, dy = p.y - o.y
+    return CGPoint(x: o.x + dx * cos(a) - dy * sin(a),
+                   y: o.y + dx * sin(a) + dy * cos(a))
+}
+
+// MARK: - Cached colours and gradients
+
+/// `NSColor.cgColor` and `CGGradient.init` both allocate, and at 60fps across
+/// dozens of fills per frame that allocation dominated the profile. Every colour
+/// and gradient that doesn't depend on animation state is built once.
+private enum CC {
+    static let grey        = furGrey.cgColor
+    static let greyDark    = furGreyDark.cgColor
+    static let greyLight   = furGreyLight.cgColor
+    static let silver      = furSilver.cgColor
+    static let white       = furWhite.cgColor
+    static let whiteShade  = furWhiteShade.cgColor
+    static let nose        = nosePink.cgColor
+    static let inkFill     = ink.cgColor
+
+    // far-side limbs are drawn dimmed
+    static let greyFar       = furGrey.withAlphaComponent(0.68).cgColor
+    static let whiteFar      = furWhite.withAlphaComponent(0.68).cgColor
+    static let pawEdgeNear   = furWhiteShade.withAlphaComponent(0.9).cgColor
+    static let pawEdgeFar    = furWhiteShade.withAlphaComponent(0.61).cgColor
+    static let legEdgeNear   = furWhiteShade.withAlphaComponent(0.6).cgColor
+    static let legEdgeFar    = furWhiteShade.withAlphaComponent(0.41).cgColor
+
+    static let earInner      = earPink.withAlphaComponent(0.8).cgColor
+    static let earTuft       = furWhite.withAlphaComponent(0.75).cgColor
+    static let tailWispWhite = furWhite.withAlphaComponent(0.5).cgColor
+    static let tailWispGrey  = furGreyLight.withAlphaComponent(0.5).cgColor
+    static let coatGlint     = furSilver.withAlphaComponent(0.38).cgColor
+    static let coatShadow    = furGreyDark.withAlphaComponent(0.23).cgColor
+    static let toeLine       = furGreyDark.withAlphaComponent(0.24).cgColor
+    static let eyeEdge       = furGreyDark.withAlphaComponent(0.7).cgColor
+    static let catchlight    = NSColor(white: 1, alpha: 0.9).cgColor
+    static let mouth         = furGreyDark.withAlphaComponent(0.65).cgColor
+    static let whisker       = NSColor(white: 1, alpha: 0.88).cgColor
+    static let whiskerRoot   = furGreyDark.withAlphaComponent(0.42).cgColor
+}
+
+private enum Grad {
+    private static let rgb = CGColorSpaceCreateDeviceRGB()
+
+    static let body = CGGradient(colorsSpace: rgb,
+                                 colors: [CC.greyLight, CC.grey, CC.greyDark] as CFArray,
+                                 locations: [0, 0.6, 1])!
+    static let head = CGGradient(colorsSpace: rgb,
+                                 colors: [CC.silver, CC.grey, CC.greyDark] as CFArray,
+                                 locations: [0, 0.66, 1])!
+    static let tail = CGGradient(colorsSpace: rgb,
+                                 colors: [CC.greyDark, CC.grey, CC.greyLight] as CFArray,
+                                 locations: [0, 0.55, 1])!
+    static let whiteWash = CGGradient(colorsSpace: rgb,
+                                      colors: [furWhite.withAlphaComponent(1).cgColor,
+                                               furWhite.withAlphaComponent(1).cgColor,
+                                               furWhite.withAlphaComponent(0).cgColor] as CFArray,
+                                      locations: [0, 0.4, 1])!
+    static let haunch = CGGradient(colorsSpace: rgb,
+                                   colors: [furGreyDark.withAlphaComponent(0.30).cgColor,
+                                            furGreyDark.withAlphaComponent(0).cgColor] as CFArray,
+                                   locations: [0, 1])!
+    static let eye = CGGradient(colorsSpace: rgb,
+                                colors: [eyeGold.cgColor, eyeGoldDeep.cgColor] as CFArray,
+                                locations: [0, 1])!
+}
+
+// MARK: - Cached shapes
+
+/// Building a furred outline means resampling and offsetting ~96 points, which
+/// is far too much to redo 60 times a second. None of these shapes change between
+/// frames — only the transform above them does — so they are built once.
+private enum Shapes {
+    static let body = furred(torso, bumps: 11, amp: 1.3)
+    static let ruff = furredOval(cx: headCX - 9, cy: headCY - 9, rx: 14, ry: 12,
+                                 bumps: 10, amp: 2.0, phase: 0.6)
+    static let head = furredOval(cx: headCX, cy: headCY, rx: headR, ry: headR - 1,
+                                 bumps: 12, amp: 1.4, phase: 0.3)
+    static let muzzle = furredOval(cx: headCX + 4, cy: headCY - 8, rx: 13, ry: 9,
+                                   bumps: 9, amp: 1.2, phase: 2.0)
+    static let blaze = furredOval(cx: headCX + 1, cy: headCY + 4, rx: 5, ry: 9,
+                                  bumps: 7, amp: 0.9, phase: 0.9)
+    static let chest = furredOval(cx: 84, cy: 57, rx: 10, ry: 17,
+                                  bumps: 11, amp: 1.25, phase: 0.45)
+    static let chin = furredOval(cx: headCX + 4, cy: headCY - 13, rx: 7, ry: 3.6,
+                                 bumps: 7, amp: 0.55, phase: 1.2)
+}
+
+// MARK: - Behavior
+
+enum Mood {
+    case walking
+    case idle
+    case held
+    case falling
+}
+
+// MARK: - View
+
+final class CatView: NSView {
+
+    // Animation state is internal rather than private so the preview harness
+    // can pose the cat directly without running the simulation.
+    var t: Double = 0
+    var stepPhase: Double = 0
+
+    var mood: Mood = .idle
+    var moodTimer: Double = 1.0
+    var facing: CGFloat = 1              // +1 right, -1 left
+    var speed: CGFloat = 0               // points/sec, signed
+    var targetSpeed: CGFloat = 0
+    var vy: CGFloat = 0                  // only non-zero while falling
+
+    var blinkTimer: Double = 2.0
+    var blinkAmount: Double = 0          // 0 open, 1 shut
+
+    var earTimer: Double = 3.0
+    var earTwitch: Double = 0
+
+    var tailAngle: Double = 0            // damped spring, lags the body
+    var tailVel: Double = 0
+
+    var squash: Double = 1.0             // 1.0 = neutral
+    var surprise: Double = 0
+
+    private var dragOffset: NSPoint = .zero
+    private var dragging = false
+    private var pressPoint: NSPoint = .zero
+
+    override var isFlipped: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Only the cat is clickable. The rest of the window is click-through,
+        // so it never gets between the user and their actual work.
+        let p = convert(point, from: superview)
+        let box = NSRect(x: 14, y: pawY - 8, width: canvas - 22, height: 86)
+        return box.contains(p) ? self : nil
+    }
+
+    // MARK: Simulation
+
+    func advance(_ dt: Double) {
+        t += dt
+
+        if mood == .walking || mood == .idle {
+            moodTimer -= dt
+            if moodTimer <= 0 { pickNewMood() }
+        }
+
+        let accel: CGFloat = 80
+        if speed < targetSpeed { speed = min(targetSpeed, speed + accel * dt) }
+        if speed > targetSpeed { speed = max(targetSpeed, speed - accel * dt) }
+        if abs(speed) > 1 { facing = speed > 0 ? 1 : -1 }
+
+        // The gait advances with distance covered, not with time, so the paws
+        // stay planted when he slows to a stop.
+        stepPhase += Double(abs(speed)) * dt * 0.105
+
+        moveWindow(dt)
+        updateBlink(dt)
+        updateEars(dt)
+        updateTail(dt)
+
+        squash += (1.0 - squash) * min(1, dt * 12)
+        surprise = max(0, surprise - dt * 2.2)
+
+        needsDisplay = true
+    }
+
+    private func pickNewMood() {
+        guard let screen = window?.screen ?? NSScreen.main else { return }
+        if mood == .walking {
+            mood = .idle
+            targetSpeed = 0
+            moodTimer = Double.random(in: 1.5...4.5)
+        } else {
+            mood = .walking
+            let pace = CGFloat.random(in: 22...42)
+            let x = window?.frame.midX ?? screen.frame.midX
+            let margin: CGFloat = 100
+            if x < screen.visibleFrame.minX + margin {
+                targetSpeed = pace
+            } else if x > screen.visibleFrame.maxX - margin {
+                targetSpeed = -pace
+            } else {
+                targetSpeed = Bool.random() ? pace : -pace
+            }
+            moodTimer = Double.random(in: 3.0...8.0)
+        }
+    }
+
+    private func moveWindow(_ dt: Double) {
+        guard let win = window, let screen = win.screen ?? NSScreen.main else { return }
+        let bounds = screen.visibleFrame
+        let ground = bounds.minY - pawY + 4      // window origin that puts paws on the floor
+        var origin = win.frame.origin
+
+        if mood == .falling {
+            vy -= 1400 * dt
+            origin.y += vy * dt
+            if origin.y <= ground {
+                origin.y = ground
+                squash = 1.0 - min(0.30, Double(-vy) / 2800)
+                vy = 0
+                mood = .idle
+                moodTimer = Double.random(in: 0.5...1.2)
+            }
+        } else if mood != .held {
+            origin.x += speed * dt
+            if origin.x < bounds.minX - canvas / 2 {
+                origin.x = bounds.minX - canvas / 2
+                targetSpeed = abs(targetSpeed); speed = abs(speed)
+            }
+            if origin.x > bounds.maxX - canvas / 2 {
+                origin.x = bounds.maxX - canvas / 2
+                targetSpeed = -abs(targetSpeed); speed = -abs(speed)
+            }
+            origin.y = ground
+        }
+        // Skip the move when he hasn't actually gone anywhere. A standing cat
+        // then costs no window-server recompositing at all.
+        let cur = win.frame.origin
+        if abs(cur.x - origin.x) > 0.05 || abs(cur.y - origin.y) > 0.05 {
+            win.setFrameOrigin(origin)
+        }
+    }
+
+    private func updateBlink(_ dt: Double) {
+        blinkTimer -= dt
+        if blinkTimer <= 0 { blinkTimer = Double.random(in: 2.2...5.5) }
+        let into = max(0, 0.15 - blinkTimer)
+        blinkAmount = into > 0 ? sin(into / 0.15 * .pi) : 0
+    }
+
+    private func updateEars(_ dt: Double) {
+        earTimer -= dt
+        if earTimer <= 0 { earTimer = Double.random(in: 2.5...7.0) }
+        let into = max(0, 0.22 - earTimer)
+        earTwitch = into > 0 ? sin(into / 0.22 * .pi * 2) : 0
+    }
+
+    private func updateTail(_ dt: Double) {
+        // The tail trails the body and overshoots when he stops — a damped
+        // spring driven by his own velocity, plus a slow resting sway.
+        let drive = Double(-speed) * 0.005 + sin(t * 1.3) * 0.10 + sin(stepPhase) * 0.04
+        let stiffness = 70.0, damping = 7.5
+        tailVel += ((drive - tailAngle) * stiffness - tailVel * damping) * dt
+        tailAngle += tailVel * dt
+    }
+
+    // MARK: Input
+
+    override func mouseDown(with event: NSEvent) {
+        let p = NSEvent.mouseLocation
+        dragOffset = NSPoint(x: p.x - (window?.frame.minX ?? 0),
+                             y: p.y - (window?.frame.minY ?? 0))
+        pressPoint = p
+        dragging = false
+        surprise = 1
+        squash = 0.88
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let win = window else { return }
+        let p = NSEvent.mouseLocation
+        if !dragging, hypot(p.x - pressPoint.x, p.y - pressPoint.y) < 3 { return }
+        dragging = true
+        mood = .held
+        speed = 0; targetSpeed = 0
+        win.setFrameOrigin(NSPoint(x: p.x - dragOffset.x, y: p.y - dragOffset.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        mood = .falling
+        vy = dragging ? 0 : 190          // a plain click gets a small hop
+        dragging = false
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Quit Smokey",
+                     action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.setShouldAntialias(true)
+
+        let walking = abs(speed) > 2
+        let cycle = stepPhase
+        // Bob on footfalls while walking; breathe slowly while standing.
+        let bob = walking ? abs(sin(cycle)) * 2.4 : sin(t * 1.5) * 0.8
+        let sy = CGFloat(squash)
+
+        ctx.saveGState()
+        ctx.translateBy(x: canvas / 2, y: 0)
+        ctx.scaleBy(x: facing, y: 1)                     // mirror when facing left
+        ctx.translateBy(x: -canvas / 2, y: 0)
+
+        drawShadow(ctx, bob: bob)
+
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: CGFloat(bob))
+        ctx.translateBy(x: 0, y: pawY); ctx.scaleBy(x: 1 / sy, y: sy); ctx.translateBy(x: 0, y: -pawY)
+
+        drawTail(ctx)
+        drawLegs(ctx, cycle: cycle, walking: walking, far: true)
+        drawBody(ctx)
+        drawLegs(ctx, cycle: cycle, walking: walking, far: false)
+        drawHead(ctx)
+
+        ctx.restoreGState()
+        ctx.restoreGState()
+    }
+
+    private func drawShadow(_ ctx: CGContext, bob: Double) {
+        let l = CGFloat(bob) / 2.4
+        let w = 72 - l * 8
+        ctx.setFillColor(NSColor(white: 0, alpha: max(0.05, 0.18 - Double(l) * 0.05)).cgColor)
+        ctx.fillEllipse(in: NSRect(x: 62 - w / 2, y: pawY - 7, width: w, height: 9))
+    }
+
+    private func drawTail(_ ctx: CGContext) {
+        // A plume built from overlapping discs along a curve. The whole curve
+        // pivots at the root, so the sway carries all the way to the tip.
+        let a = CGFloat(tailAngle)
+        let p0 = tailRoot
+        var p1 = CGPoint(x: 16, y: 70)
+        var p2 = CGPoint(x: 12, y: 96)
+        var p3 = CGPoint(x: 30, y: 106)
+        p1 = rotated(p1, around: p0, by: a * 0.4)
+        p2 = rotated(p2, around: p0, by: a * 0.8)
+        p3 = rotated(p3, around: p0, by: a)
+
+        // The plume is a run of overlapping discs. One clipped gradient makes
+        // the base feel deep and the outer coat silvery; softly overlapping
+        // shapes at the end make Smokey's white tail tip look grown-in rather
+        // than painted on.
+        let steps = 18
+        var spine: [CGPoint] = []
+        let plume = CGMutablePath()
+        let tipShade = CGMutablePath()
+        let tipWhite = CGMutablePath()
+        for i in 0...steps {
+            let f = CGFloat(i) / CGFloat(steps)
+            let p = cubicPoint(f, p0, p1, p2, p3)
+            spine.append(p)
+            // slim at the root, fullest through the middle, tapering to the tip
+            let r = 3.0 + sin(f * .pi) * 3.8
+            let disc = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+            plume.addEllipse(in: disc)
+            if f > 0.64 { tipShade.addEllipse(in: disc) }
+            if f > 0.75 { tipWhite.addEllipse(in: disc) }
+        }
+
+        ctx.saveGState()
+        ctx.addPath(plume)
+        ctx.clip()
+        ctx.drawLinearGradient(Grad.tail, start: p0, end: p3, options: [.drawsAfterEndLocation])
+        ctx.restoreGState()
+
+        ctx.setFillColor(CC.whiteShade)
+        ctx.addPath(tipShade)
+        ctx.fillPath()
+        ctx.setFillColor(CC.white)
+        ctx.addPath(tipWhite)
+        ctx.fillPath()
+
+        // a few short hairs off the plume so the edge isn't a clean tube —
+        // kept subtle, or they read as stray sticks rather than fur
+        ctx.setLineWidth(1)
+        ctx.setLineCap(.round)
+        for (i, f) in [0.20, 0.34, 0.48, 0.60, 0.72, 0.82, 0.91].enumerated() {
+            let idx = Int(CGFloat(f) * CGFloat(steps))
+            guard idx > 0, idx < spine.count - 1 else { continue }
+            let p = spine[idx]
+            let prev = spine[idx - 1]
+            var nx = p.y - prev.y, ny = -(p.x - prev.x)
+            let len = hypot(nx, ny); if len > 0 { nx /= len; ny /= len }
+            let sign: CGFloat = i % 2 == 0 ? 1 : -1
+            let r = 3.0 + sin(CGFloat(f) * .pi) * 3.8
+            ctx.setStrokeColor(f > 0.68 ? CC.tailWispWhite : CC.tailWispGrey)
+            ctx.move(to: CGPoint(x: p.x + nx * sign * r * 0.5, y: p.y + ny * sign * r * 0.5))
+            ctx.addLine(to: CGPoint(x: p.x + nx * sign * (r + 2.6),
+                                    y: p.y + ny * sign * (r + 2.6)))
+            ctx.strokePath()
+        }
+    }
+
+    private func drawLegs(_ ctx: CGContext, cycle: Double, walking: Bool, far: Bool) {
+        // Diagonal gait: front and hind on one side swing opposite each other,
+        // and the far side runs half a cycle behind the near side.
+        let offset = far ? Double.pi : 0
+        let dangle = (mood == .held) ? sin(t * 5.5 + offset) * 0.6 : nil
+
+        // (x, isHind)
+        let legs: [(CGFloat, Bool)] = far ? [(44, true), (76, false)] : [(52, true), (85, false)]
+
+        for (i, leg) in legs.enumerated() {
+            let ph = dangle ?? (walking ? sin(cycle + offset + (i == 0 ? .pi : 0)) : 0)
+            let swing = CGFloat(ph) * 5.0
+            let raise = max(0, CGFloat(ph)) * 4.0
+            let x = leg.0 + swing
+            let y = pawY + raise
+            let top: CGFloat = leg.1 ? 58 : 56
+
+            // hind legs stay grey; front legs are white like his real ones
+            ctx.setFillColor(leg.1 ? (far ? CC.greyFar : CC.grey) : (far ? CC.whiteFar : CC.white))
+            let r = CGRect(x: x - 3.9, y: y, width: 7.8, height: top - y)
+            let capsule = CGPath(roundedRect: r, cornerWidth: 3.9, cornerHeight: 3.9, transform: nil)
+            ctx.addPath(capsule)
+            ctx.fillPath()
+            // the white front legs need an edge or they disappear into the bib
+            if !leg.1 {
+                ctx.setStrokeColor(far ? CC.legEdgeFar : CC.legEdgeNear)
+                ctx.setLineWidth(0.9)
+                ctx.addPath(capsule)
+                ctx.strokePath()
+            }
+
+            // paw
+            ctx.setFillColor(far ? CC.whiteFar : CC.white)
+            ctx.fillEllipse(in: CGRect(x: x - 5.6, y: y - 1.5, width: 11.2, height: 7))
+            ctx.setStrokeColor(far ? CC.pawEdgeFar : CC.pawEdgeNear)
+            ctx.setLineWidth(0.9)
+            ctx.strokeEllipse(in: CGRect(x: x - 5.6, y: y - 1.5, width: 11.2, height: 7))
+
+            // Two tiny separations keep the paws soft but readable at desktop
+            // size. They move with the foot rather than being stamped on later.
+            if !far {
+                ctx.setStrokeColor(CC.toeLine)
+                ctx.setLineWidth(0.65)
+                ctx.setLineCap(.round)
+                for dx in [CGFloat(-1.8), CGFloat(1.8)] {
+                    ctx.move(to: CGPoint(x: x + dx, y: y - 0.1))
+                    ctx.addQuadCurve(to: CGPoint(x: x + dx * 1.15, y: y + 2.1),
+                                     control: CGPoint(x: x + dx * 1.3, y: y + 0.8))
+                }
+                ctx.strokePath()
+            }
+        }
+    }
+
+    private func drawBody(_ ctx: CGContext) {
+        let body = Shapes.body
+
+        ctx.saveGState()
+        ctx.addPath(body)
+        ctx.clip()
+
+        // grey saddle over the back and hindquarters
+        ctx.drawLinearGradient(Grad.body, start: CGPoint(x: 0, y: 82),
+                               end: CGPoint(x: 0, y: 40), options: [])
+
+        // White chest and belly. Drawn as soft radial washes rather than filled
+        // shapes, so the colour change fades into the grey the way fur does
+        // instead of looking like a bib stuck on the front.
+        for (c, r) in [(CGPoint(x: 76, y: 45), CGFloat(21)),
+                       (CGPoint(x: 88, y: 55), CGFloat(14))] {
+            ctx.drawRadialGradient(Grad.whiteWash, startCenter: c, startRadius: 0,
+                                   endCenter: c, endRadius: r, options: [])
+        }
+
+        // The bib has its own fluffy edge, but remains clipped inside the torso
+        // so it joins the belly naturally.
+        ctx.setFillColor(furWhite.withAlphaComponent(0.88).cgColor)
+        ctx.addPath(Shapes.chest)
+        ctx.fillPath()
+
+        // A soft shadow suggests the mass of the hindquarter without drawing a
+        // hard ring across his side.
+        let haunch = CGPoint(x: 40, y: 58)
+        ctx.drawRadialGradient(Grad.haunch, startCenter: haunch, startRadius: 4,
+                               endCenter: haunch, endRadius: 22, options: [])
+
+        // Sparse guard-hair glints make the grey coat read as long and silky,
+        // without turning the small sprite into noisy stripes.
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(0.85)
+        ctx.setStrokeColor(CC.coatGlint)
+        for (a, c, b) in [
+            (CGPoint(x: 42, y: 70), CGPoint(x: 54, y: 76), CGPoint(x: 68, y: 72)),
+            (CGPoint(x: 34, y: 61), CGPoint(x: 45, y: 66), CGPoint(x: 57, y: 63)),
+            (CGPoint(x: 58, y: 68), CGPoint(x: 68, y: 73), CGPoint(x: 77, y: 69))
+        ] {
+            ctx.move(to: a)
+            ctx.addQuadCurve(to: b, control: c)
+        }
+        ctx.strokePath()
+
+        ctx.setStrokeColor(CC.coatShadow)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: 35, y: 51))
+        ctx.addQuadCurve(to: CGPoint(x: 51, y: 49), control: CGPoint(x: 43, y: 45))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawHead(_ ctx: CGContext) {
+        // A barely perceptible resting tilt gives the face life while Smokey is
+        // standing still. Surprise straightens it immediately.
+        let resting = abs(speed) < 2 && mood != .held
+        let tilt = resting ? CGFloat(sin(t * 0.72)) * 0.018 * CGFloat(1 - surprise) : 0
+        ctx.saveGState()
+        ctx.translateBy(x: headCX, y: headCY)
+        ctx.rotate(by: tilt)
+        ctx.translateBy(x: -headCX, y: -headCY)
+
+        let tw = CGFloat(earTwitch)
+        drawEar(ctx, cx: headCX - 12, cy: headCY + 13, tilt: -0.34 + tw * 0.20)
+        drawEar(ctx, cx: headCX + 8,  cy: headCY + 15, tilt:  0.28 - tw * 0.16)
+
+        // The neck ruff reads as a collar of fur the head sits inside.
+        ctx.setFillColor(CC.white)
+        ctx.addPath(Shapes.ruff)
+        ctx.fillPath()
+        ctx.setStrokeColor(furWhiteShade.withAlphaComponent(0.52).cgColor)
+        ctx.setLineWidth(0.7)
+        ctx.addPath(Shapes.ruff)
+        ctx.strokePath()
+
+        let head = Shapes.head
+        ctx.saveGState()
+        ctx.addPath(head)
+        ctx.clip()
+        ctx.drawLinearGradient(Grad.head, start: CGPoint(x: 0, y: headCY + headR),
+                               end: CGPoint(x: 0, y: headCY - headR), options: [])
+        // white muzzle, and the blaze running up between the eyes
+        ctx.setFillColor(CC.white)
+        ctx.addPath(Shapes.muzzle)
+        ctx.fillPath()
+        ctx.addPath(Shapes.blaze)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        drawFaceFur(ctx)
+        drawEyes(ctx)
+        drawMuzzle(ctx)
+        ctx.restoreGState()
+    }
+
+    private func drawEar(_ ctx: CGContext, cx: CGFloat, cy: CGFloat, tilt: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: cx, y: cy)
+        ctx.rotate(by: tilt)
+
+        let outer = CGMutablePath()
+        outer.move(to: CGPoint(x: -7, y: -5))
+        outer.addQuadCurve(to: CGPoint(x: 0, y: 12), control: CGPoint(x: -6.5, y: 6))
+        outer.addQuadCurve(to: CGPoint(x: 7, y: -5), control: CGPoint(x: 6.5, y: 6))
+        outer.closeSubpath()
+        ctx.setFillColor(CC.grey)
+        ctx.addPath(outer); ctx.fillPath()
+
+        let inner = CGMutablePath()
+        inner.move(to: CGPoint(x: -3.8, y: -3.4))
+        inner.addQuadCurve(to: CGPoint(x: 0, y: 7), control: CGPoint(x: -3.4, y: 3.4))
+        inner.addQuadCurve(to: CGPoint(x: 3.8, y: -3.4), control: CGPoint(x: 3.4, y: 3.4))
+        inner.closeSubpath()
+        ctx.setFillColor(CC.earInner)
+        ctx.addPath(inner); ctx.fillPath()
+
+        // the wispy tufts a longhair carries inside the ear
+        ctx.setStrokeColor(CC.earTuft)
+        ctx.setLineWidth(1)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: -2.5, y: -2)); ctx.addLine(to: CGPoint(x: -5, y: 4))
+        ctx.move(to: CGPoint(x: 2, y: -2));    ctx.addLine(to: CGPoint(x: 4.5, y: 4))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawFaceFur(_ ctx: CGContext) {
+        ctx.setLineCap(.round)
+
+        // Fine silver strands across the crown catch the light and soften the
+        // large grey mask.
+        ctx.setStrokeColor(CC.coatGlint)
+        ctx.setLineWidth(0.8)
+        for (x, lift) in [(CGFloat(88), CGFloat(3.0)),
+                          (CGFloat(93), CGFloat(3.8)),
+                          (CGFloat(104), CGFloat(3.1))] {
+            ctx.move(to: CGPoint(x: x - 2.2, y: headCY + 10))
+            ctx.addQuadCurve(to: CGPoint(x: x + 1.7, y: headCY + 12 + lift * 0.18),
+                             control: CGPoint(x: x, y: headCY + 13 + lift))
+        }
+        ctx.strokePath()
+
+        // Soft cheek flyaways are characteristic of a longhair. Keep them
+        // short enough to stay inside the click target and transparent window.
+        ctx.setStrokeColor(furWhite.withAlphaComponent(0.72).cgColor)
+        ctx.setLineWidth(0.85)
+        for (side, y) in [(CGFloat(-1), headCY - 6), (CGFloat(-1), headCY - 10),
+                          (CGFloat(1), headCY - 7), (CGFloat(1), headCY - 11)] {
+            let baseX = headCX + side * 13
+            ctx.move(to: CGPoint(x: baseX, y: y))
+            ctx.addQuadCurve(to: CGPoint(x: baseX + side * 5.0, y: y - 1.2),
+                             control: CGPoint(x: baseX + side * 3.0, y: y + 0.8))
+        }
+        ctx.strokePath()
+    }
+
+    private func drawEyes(_ ctx: CGContext) {
+        let open = CGFloat(1 - blinkAmount)
+        let grow = 1 + CGFloat(surprise) * 0.3
+        let look = CGFloat(min(1, abs(Double(speed)) / 40)) * 1.2
+
+        for (dx, scale) in [(CGFloat(-8), CGFloat(0.9)), (CGFloat(6), CGFloat(1.0))] {
+            let cx = headCX + dx + look
+            let cy = headCY + 2
+
+            if open < 0.16 {
+                ctx.setStrokeColor(CC.inkFill)
+                ctx.setLineWidth(1.6)
+                ctx.setLineCap(.round)
+                ctx.move(to: CGPoint(x: cx - 3.6 * scale, y: cy))
+                ctx.addQuadCurve(to: CGPoint(x: cx + 3.6 * scale, y: cy),
+                                 control: CGPoint(x: cx, y: cy - 2.8))
+                ctx.strokePath()
+                continue
+            }
+
+            let ew = 7.8 * scale * grow
+            let eh = 8.4 * scale * grow * open
+            let eye = CGRect(x: cx - ew / 2, y: cy - eh / 2, width: ew, height: eh)
+
+            ctx.saveGState()
+            ctx.addEllipse(in: eye)
+            ctx.clip()
+            ctx.drawLinearGradient(Grad.eye, start: CGPoint(x: 0, y: eye.maxY),
+                                   end: CGPoint(x: 0, y: eye.minY), options: [])
+            ctx.setFillColor(CC.inkFill)
+            let pupilW = 2.35 + CGFloat(surprise) * 0.9
+            ctx.fillEllipse(in: CGRect(x: cx - pupilW / 2, y: cy - eh / 2,
+                                       width: pupilW, height: eh))
+
+            // A tiny warm fleck in the lower iris prevents the eye from reading
+            // as a flat traffic-light circle at small scale.
+            ctx.setFillColor(eyeGold.withAlphaComponent(0.72).cgColor)
+            ctx.fillEllipse(in: CGRect(x: cx - ew * 0.31, y: cy - eh * 0.25,
+                                       width: 1.15, height: 1.7))
+            ctx.restoreGState()
+
+            ctx.setStrokeColor(CC.eyeEdge)
+            ctx.setLineWidth(1)
+            ctx.strokeEllipse(in: eye)
+
+            // The heavier upper lid gives the eyes an almond silhouette without
+            // sacrificing the wide, friendly expression.
+            ctx.setStrokeColor(CC.inkFill)
+            ctx.setLineWidth(1.05)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: eye.minX + 0.7, y: cy + eh * 0.12))
+            ctx.addQuadCurve(to: CGPoint(x: eye.maxX - 0.7, y: cy + eh * 0.13),
+                             control: CGPoint(x: cx, y: eye.maxY + 0.35))
+            ctx.strokePath()
+
+            ctx.setFillColor(CC.catchlight)
+            ctx.fillEllipse(in: CGRect(x: cx + 0.5, y: cy + eh / 4 - 0.5, width: 2.1, height: 2.1))
+            ctx.setFillColor(NSColor(white: 1, alpha: 0.58).cgColor)
+            ctx.fillEllipse(in: CGRect(x: cx - 1.7, y: cy - eh * 0.28, width: 0.8, height: 0.8))
+        }
+    }
+
+    private func drawMuzzle(_ ctx: CGContext) {
+        let nx = headCX + 6, ny = headCY - 5
+
+        ctx.setFillColor(CC.white)
+        ctx.addPath(Shapes.chin)
+        ctx.fillPath()
+
+        let nose = CGMutablePath()
+        nose.move(to: CGPoint(x: nx - 3, y: ny + 1.8))
+        nose.addLine(to: CGPoint(x: nx + 3, y: ny + 1.8))
+        nose.addQuadCurve(to: CGPoint(x: nx, y: ny - 2.4), control: CGPoint(x: nx + 1.4, y: ny - 1.4))
+        nose.addQuadCurve(to: CGPoint(x: nx - 3, y: ny + 1.8), control: CGPoint(x: nx - 1.4, y: ny - 1.4))
+        nose.closeSubpath()
+        ctx.setFillColor(CC.nose)
+        ctx.addPath(nose); ctx.fillPath()
+        ctx.setFillColor(NSColor(white: 1, alpha: 0.48).cgColor)
+        ctx.fillEllipse(in: CGRect(x: nx - 1.8, y: ny + 0.25, width: 1.45, height: 0.7))
+
+        ctx.setStrokeColor(CC.mouth)
+        ctx.setLineWidth(1.1)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: nx, y: ny - 2.2))
+        ctx.addLine(to: CGPoint(x: nx, y: ny - 4))
+        ctx.move(to: CGPoint(x: nx, y: ny - 4))
+        ctx.addQuadCurve(to: CGPoint(x: nx - 4, y: ny - 3.6), control: CGPoint(x: nx - 2.1, y: ny - 5.6))
+        ctx.move(to: CGPoint(x: nx, y: ny - 4))
+        ctx.addQuadCurve(to: CGPoint(x: nx + 4, y: ny - 3.6), control: CGPoint(x: nx + 2.1, y: ny - 5.6))
+        ctx.strokePath()
+
+        // Dark follicle dots anchor the pale whiskers to the muzzle.
+        ctx.setFillColor(CC.whiskerRoot)
+        for p in [CGPoint(x: nx + 3.8, y: ny + 0.6),
+                  CGPoint(x: nx + 4.8, y: ny - 1.2),
+                  CGPoint(x: nx + 2.9, y: ny - 2.1)] {
+            ctx.fillEllipse(in: CGRect(x: p.x - 0.42, y: p.y - 0.42, width: 0.84, height: 0.84))
+        }
+
+        // Whiskers sweep forward only. Ones drawn backwards land on top of his
+        // own body and read as scratches, and they'd also overflow the window
+        // when he turns around.
+        ctx.setStrokeColor(CC.whisker)
+        ctx.setLineWidth(0.82)
+        for (dy, len) in [(CGFloat(2), CGFloat(13)), (CGFloat(-0.5), CGFloat(14.5)),
+                          (CGFloat(-3), CGFloat(12))] {
+            ctx.move(to: CGPoint(x: nx + 3, y: ny + dy))
+            ctx.addQuadCurve(to: CGPoint(x: nx + 3 + len, y: ny + dy - 2),
+                             control: CGPoint(x: nx + 3 + len * 0.5, y: ny + dy + 1.2))
+        }
+        ctx.strokePath()
+    }
+
+    // MARK: Preview support
+
+    /// Runs the tail spring to its steady state for the current speed, without
+    /// advancing `t` or touching the window. Lets the preview harness capture a
+    /// settled pose instead of one caught mid-wobble.
+    func settleTail(iterations: Int = 600) {
+        for _ in 0..<iterations { updateTail(1.0 / 120.0) }
+    }
+}
