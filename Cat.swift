@@ -33,7 +33,6 @@ private let torso: [CGPoint] = [
 private let furGrey       = NSColor(srgbRed: 0.45, green: 0.46, blue: 0.51, alpha: 1)
 private let furGreyDark   = NSColor(srgbRed: 0.31, green: 0.32, blue: 0.37, alpha: 1)
 private let furGreyLight  = NSColor(srgbRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
-private let furSilver     = NSColor(srgbRed: 0.76, green: 0.77, blue: 0.80, alpha: 1)
 private let furWhite      = NSColor(srgbRed: 0.97, green: 0.96, blue: 0.94, alpha: 1)
 private let furWhiteShade = NSColor(srgbRed: 0.87, green: 0.86, blue: 0.83, alpha: 1)
 private let nosePink      = NSColor(srgbRed: 0.90, green: 0.62, blue: 0.64, alpha: 1)
@@ -150,7 +149,6 @@ private enum CC {
     static let grey        = furGrey.cgColor
     static let greyDark    = furGreyDark.cgColor
     static let greyLight   = furGreyLight.cgColor
-    static let silver      = furSilver.cgColor
     static let white       = furWhite.cgColor
     static let whiteShade  = furWhiteShade.cgColor
     static let nose        = nosePink.cgColor
@@ -168,14 +166,10 @@ private enum CC {
     static let earTuft       = furWhite.withAlphaComponent(0.75).cgColor
     static let tailWispWhite = furWhite.withAlphaComponent(0.5).cgColor
     static let tailWispGrey  = furGreyLight.withAlphaComponent(0.5).cgColor
-    static let coatGlint     = furSilver.withAlphaComponent(0.38).cgColor
-    static let coatShadow    = furGreyDark.withAlphaComponent(0.23).cgColor
-    static let toeLine       = furGreyDark.withAlphaComponent(0.24).cgColor
     static let eyeEdge       = furGreyDark.withAlphaComponent(0.7).cgColor
     static let catchlight    = NSColor(white: 1, alpha: 0.9).cgColor
     static let mouth         = furGreyDark.withAlphaComponent(0.65).cgColor
-    static let whisker       = NSColor(white: 1, alpha: 0.88).cgColor
-    static let whiskerRoot   = furGreyDark.withAlphaComponent(0.42).cgColor
+    static let whisker       = NSColor(white: 1, alpha: 0.75).cgColor
 }
 
 private enum Grad {
@@ -185,11 +179,8 @@ private enum Grad {
                                  colors: [CC.greyLight, CC.grey, CC.greyDark] as CFArray,
                                  locations: [0, 0.6, 1])!
     static let head = CGGradient(colorsSpace: rgb,
-                                 colors: [CC.silver, CC.grey, CC.greyDark] as CFArray,
-                                 locations: [0, 0.66, 1])!
-    static let tail = CGGradient(colorsSpace: rgb,
-                                 colors: [CC.greyDark, CC.grey, CC.greyLight] as CFArray,
-                                 locations: [0, 0.55, 1])!
+                                 colors: [CC.greyLight, CC.grey] as CFArray,
+                                 locations: [0, 1])!
     static let whiteWash = CGGradient(colorsSpace: rgb,
                                       colors: [furWhite.withAlphaComponent(1).cgColor,
                                                furWhite.withAlphaComponent(1).cgColor,
@@ -219,10 +210,6 @@ private enum Shapes {
                                    bumps: 9, amp: 1.2, phase: 2.0)
     static let blaze = furredOval(cx: headCX + 1, cy: headCY + 4, rx: 5, ry: 9,
                                   bumps: 7, amp: 0.9, phase: 0.9)
-    static let chest = furredOval(cx: 84, cy: 57, rx: 10, ry: 17,
-                                  bumps: 11, amp: 1.25, phase: 0.45)
-    static let chin = furredOval(cx: headCX + 4, cy: headCY - 13, rx: 7, ry: 3.6,
-                                 bumps: 7, amp: 0.55, phase: 1.2)
 }
 
 // MARK: - Behavior
@@ -230,8 +217,16 @@ private enum Shapes {
 enum Mood {
     case walking
     case idle
+    case sleeping
     case held
     case falling
+    case seekingWindow
+    case windowClimbUp
+    case windowTop
+    case windowClimbDown
+    case screenClimbUp
+    case ceiling
+    case screenClimbDown
 }
 
 // MARK: - View
@@ -261,10 +256,26 @@ final class CatView: NSView {
 
     var squash: Double = 1.0             // 1.0 = neutral
     var surprise: Double = 0
+    var rotation: CGFloat = 0
+    var eyeLook: CGFloat = 0
+
+    var paused = false
+    var exploresWindows = true
+    var paceMultiplier: CGFloat = 1
+    var speechHandler: ((String, TimeInterval) -> Void)?
+    var contextMenuHandler: ((NSEvent) -> Void)?
 
     private var dragOffset: NSPoint = .zero
     private var dragging = false
     private var pressPoint: NSPoint = .zero
+    private var greetingTimer: Double = 0.9
+    private var randomSpeechTimer: Double = 20
+    private var pointerGreetingCooldown: Double = 0
+    private var screenWallIsLeft = false
+    private var adventureRect: CGRect?
+    private var adventureStartsLeft = false
+    private var fallLandingY: CGFloat?
+    private var fallLandingSurface: CGRect?
 
     override var isFlipped: Bool { false }
 
@@ -281,21 +292,25 @@ final class CatView: NSView {
     func advance(_ dt: Double) {
         t += dt
 
-        if mood == .walking || mood == .idle {
+        updateSpeechTimers(dt)
+        updatePointerAwareness(dt)
+
+        if !paused && (mood == .walking || mood == .idle || mood == .sleeping) {
             moodTimer -= dt
             if moodTimer <= 0 { pickNewMood() }
         }
 
         let accel: CGFloat = 80
-        if speed < targetSpeed { speed = min(targetSpeed, speed + accel * dt) }
-        if speed > targetSpeed { speed = max(targetSpeed, speed - accel * dt) }
+        let desiredSpeed = paused ? CGFloat.zero : targetSpeed
+        if speed < desiredSpeed { speed = min(desiredSpeed, speed + accel * dt) }
+        if speed > desiredSpeed { speed = max(desiredSpeed, speed - accel * dt) }
         if abs(speed) > 1 { facing = speed > 0 ? 1 : -1 }
 
         // The gait advances with distance covered, not with time, so the paws
         // stay planted when he slows to a stop.
         stepPhase += Double(abs(speed)) * dt * 0.105
 
-        moveWindow(dt)
+        if !paused { moveWindow(dt) }
         updateBlink(dt)
         updateEars(dt)
         updateTail(dt)
@@ -312,9 +327,24 @@ final class CatView: NSView {
             mood = .idle
             targetSpeed = 0
             moodTimer = Double.random(in: 1.5...4.5)
+        } else if mood == .sleeping {
+            mood = .idle
+            targetSpeed = 0
+            moodTimer = Double.random(in: 0.7...1.8)
         } else {
+            if exploresWindows && Double.random(in: 0...1) < 0.26,
+               tryBeginWindowAdventure(on: screen) {
+                return
+            }
+            if Double.random(in: 0...1) < 0.15 {
+                mood = .sleeping
+                targetSpeed = 0
+                moodTimer = Double.random(in: 4.0...9.0)
+                return
+            }
+
             mood = .walking
-            let pace = CGFloat.random(in: 22...42)
+            let pace = CGFloat.random(in: 22...42) * paceMultiplier
             let x = window?.frame.midX ?? screen.frame.midX
             let margin: CGFloat = 100
             if x < screen.visibleFrame.minX + margin {
@@ -332,36 +362,386 @@ final class CatView: NSView {
         guard let win = window, let screen = win.screen ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame
         let ground = bounds.minY - pawY + 4      // window origin that puts paws on the floor
+        let ceiling = bounds.maxY - (canvas - pawY)
         var origin = win.frame.origin
 
-        if mood == .falling {
+        switch mood {
+        case .falling:
             vy -= 1400 * dt
             origin.y += vy * dt
-            if origin.y <= ground {
-                origin.y = ground
+            let landing = fallLandingY ?? ground
+            if origin.y <= landing {
+                origin.y = landing
                 squash = 1.0 - min(0.30, Double(-vy) / 2800)
                 vy = 0
-                mood = .idle
-                moodTimer = Double.random(in: 0.5...1.2)
+                rotation = 0
+                if let surface = fallLandingSurface {
+                    adventureRect = surface
+                    mood = .windowTop
+                    facing = Bool.random() ? 1 : -1
+                    speed = facing * 28 * paceMultiplier
+                    targetSpeed = speed
+                    moodTimer = Double.random(in: 2...5)
+                    speak("Soft landing.", for: 1.6)
+                } else {
+                    mood = .idle
+                    targetSpeed = 0
+                    moodTimer = Double.random(in: 0.5...1.2)
+                }
+                fallLandingY = nil
+                fallLandingSurface = nil
             }
-        } else if mood != .held {
+
+        case .seekingWindow:
+            guard let surface = adventureRect else {
+                returnToFloor(on: screen)
+                break
+            }
+            let edge = adventureStartsLeft ? surface.minX : surface.maxX
+            let contactOffset = canvas / 2 - pawY
+            let desiredCenter = edge + (adventureStartsLeft ? contactOffset : -contactOffset)
+            let direction: CGFloat = desiredCenter >= origin.x + canvas / 2 ? 1 : -1
+            targetSpeed = direction * 48 * paceMultiplier
             origin.x += speed * dt
-            if origin.x < bounds.minX - canvas / 2 {
-                origin.x = bounds.minX - canvas / 2
-                targetSpeed = abs(targetSpeed); speed = abs(speed)
-            }
-            if origin.x > bounds.maxX - canvas / 2 {
-                origin.x = bounds.maxX - canvas / 2
-                targetSpeed = -abs(targetSpeed); speed = -abs(speed)
-            }
             origin.y = ground
+            let remaining = desiredCenter - (origin.x + canvas / 2)
+            if abs(remaining) < 4 || (remaining > 0 ? CGFloat(1) : -1) != direction {
+                mood = .windowClimbUp
+                applyWallPose(to: &origin, edge: edge,
+                              leftWall: adventureStartsLeft, goingUp: true)
+                speed = 48 * paceMultiplier
+                targetSpeed = speed
+                speak("Up I go!", for: 1.7)
+            }
+
+        case .windowClimbUp:
+            guard let surface = adventureRect else {
+                prepareFallLanding()
+                mood = .falling
+                break
+            }
+            let edge = adventureStartsLeft ? surface.minX : surface.maxX
+            applyWallPose(to: &origin, edge: edge,
+                          leftWall: adventureStartsLeft, goingUp: true)
+            origin.y += 52 * paceMultiplier * dt
+            let top = surface.maxY - pawY
+            if origin.y >= top {
+                origin.y = top
+                rotation = 0
+                mood = .windowTop
+                facing = adventureStartsLeft ? 1 : -1
+                speed = facing * 34 * paceMultiplier
+                targetSpeed = speed
+                origin.x = (adventureStartsLeft ? surface.minX + 42 : surface.maxX - 42) - canvas / 2
+                moodTimer = Double.random(in: 3...6)
+            }
+
+        case .windowTop:
+            guard let surface = adventureRect else {
+                prepareFallLanding()
+                mood = .falling
+                break
+            }
+            rotation = 0
+            origin.y = surface.maxY - pawY
+            targetSpeed = facing * 34 * paceMultiplier
+            origin.x += speed * dt
+            moodTimer -= dt
+            let center = origin.x + canvas / 2
+            let reachedEdge = facing > 0
+                ? center >= surface.maxX - 38
+                : center <= surface.minX + 38
+            if reachedEdge || moodTimer <= 0 {
+                adventureStartsLeft = facing < 0
+                let edge = adventureStartsLeft ? surface.minX : surface.maxX
+                mood = .windowClimbDown
+                applyWallPose(to: &origin, edge: edge,
+                              leftWall: adventureStartsLeft, goingUp: false)
+                speak("Coming down.", for: 1.6)
+            }
+
+        case .windowClimbDown:
+            let edge = adventureStartsLeft
+                ? (adventureRect?.minX ?? bounds.minX)
+                : (adventureRect?.maxX ?? bounds.maxX)
+            applyWallPose(to: &origin, edge: edge,
+                          leftWall: adventureStartsLeft, goingUp: false)
+            origin.y -= 55 * paceMultiplier * dt
+            if origin.y <= ground {
+                origin.y = ground
+                rotation = 0
+                adventureRect = nil
+                mood = .idle
+                speed = 0
+                targetSpeed = 0
+                facing = Bool.random() ? 1 : -1
+                moodTimer = Double.random(in: 0.7...2.7)
+                speak("Made it!", for: 1.5)
+            }
+
+        case .screenClimbUp:
+            let edge = screenWallIsLeft ? bounds.minX : bounds.maxX
+            applyWallPose(to: &origin, edge: edge,
+                          leftWall: screenWallIsLeft, goingUp: true)
+            origin.y += 55 * paceMultiplier * dt
+            if origin.y >= ceiling {
+                origin.y = ceiling
+                mood = .ceiling
+                rotation = .pi
+                facing = screenWallIsLeft ? -1 : 1
+                speed = (screenWallIsLeft ? 1 : -1) * 42 * paceMultiplier
+                targetSpeed = speed
+                speak("New route!", for: 1.7)
+            }
+
+        case .ceiling:
+            rotation = .pi
+            origin.y = ceiling
+            targetSpeed = (screenWallIsLeft ? 1 : -1) * 42 * paceMultiplier
+            origin.x += speed * dt
+            let destination = screenWallIsLeft ? bounds.maxX : bounds.minX
+            let center = origin.x + canvas / 2
+            let arrived = screenWallIsLeft ? center >= destination : center <= destination
+            if arrived {
+                screenWallIsLeft.toggle()
+                mood = .screenClimbDown
+                applyWallPose(to: &origin, edge: destination,
+                              leftWall: screenWallIsLeft, goingUp: false)
+                speed = 50 * paceMultiplier
+                targetSpeed = speed
+            }
+
+        case .screenClimbDown:
+            let edge = screenWallIsLeft ? bounds.minX : bounds.maxX
+            applyWallPose(to: &origin, edge: edge,
+                          leftWall: screenWallIsLeft, goingUp: false)
+            origin.y -= 58 * paceMultiplier * dt
+            if origin.y <= ground {
+                origin.y = ground
+                rotation = 0
+                mood = .idle
+                facing = screenWallIsLeft ? 1 : -1
+                speed = 0
+                targetSpeed = 0
+                moodTimer = Double.random(in: 0.8...2.8)
+                speak("Hi again!", for: 1.7)
+            }
+
+        case .walking, .idle, .sleeping:
+            origin.x += speed * dt
+            origin.y = ground
+
+            if mood == .walking {
+                let center = origin.x + canvas / 2
+                let hitLeft = center <= bounds.minX
+                let hitRight = center >= bounds.maxX
+                if hitLeft || hitRight {
+                    if Double.random(in: 0...1) < 0.68 {
+                        screenWallIsLeft = hitLeft
+                        mood = .screenClimbUp
+                        applyWallPose(to: &origin,
+                                      edge: hitLeft ? bounds.minX : bounds.maxX,
+                                      leftWall: hitLeft, goingUp: true)
+                        speed = 50 * paceMultiplier
+                        targetSpeed = speed
+                        speak(Bool.random() ? "Climb time!" : "Going up!", for: 1.7)
+                    } else if hitLeft {
+                        speed = abs(speed)
+                        targetSpeed = abs(targetSpeed)
+                        facing = 1
+                    } else {
+                        speed = -abs(speed)
+                        targetSpeed = -abs(targetSpeed)
+                        facing = -1
+                    }
+                }
+            }
+
+        case .held:
+            break
         }
+
         // Skip the move when he hasn't actually gone anywhere. A standing cat
         // then costs no window-server recompositing at all.
         let cur = win.frame.origin
         if abs(cur.x - origin.x) > 0.05 || abs(cur.y - origin.y) > 0.05 {
             win.setFrameOrigin(origin)
         }
+    }
+
+    private func applyWallPose(to origin: inout CGPoint, edge: CGFloat,
+                               leftWall: Bool, goingUp: Bool) {
+        let contactOffset = canvas / 2 - pawY
+        if leftWall {
+            rotation = -.pi / 2
+            facing = goingUp ? -1 : 1
+            origin.x = edge + contactOffset - canvas / 2
+        } else {
+            rotation = .pi / 2
+            facing = goingUp ? 1 : -1
+            origin.x = edge - contactOffset - canvas / 2
+        }
+    }
+
+    private func returnToFloor(on screen: NSScreen) {
+        adventureRect = nil
+        rotation = 0
+        mood = .walking
+        let direction: CGFloat = Bool.random() ? 1 : -1
+        targetSpeed = direction * 34 * paceMultiplier
+        facing = direction
+        moodTimer = Double.random(in: 2...5)
+        let ground = screen.visibleFrame.minY - pawY + 4
+        if let win = window, win.frame.minY > ground + 2 {
+            prepareFallLanding()
+            mood = .falling
+        }
+    }
+
+    private func updateSpeechTimers(_ dt: Double) {
+        if greetingTimer > 0 {
+            greetingTimer -= dt
+            if greetingTimer <= 0 {
+                speak("Hi! I'm Smokey.", for: 2.8)
+                pointerGreetingCooldown = 12
+            }
+        }
+
+        randomSpeechTimer -= dt
+        if randomSpeechTimer <= 0 {
+            if mood == .idle || mood == .walking || mood == .windowTop {
+                let thoughts = [
+                    "Hi!", "Mrrp?", "I'm exploring.", "Nice window!",
+                    "Tiny break?", "You're doing great.", "What are we making?",
+                    "I found an edge!"
+                ]
+                speak(thoughts.randomElement()!, for: 2.3)
+            }
+            randomSpeechTimer = Double.random(in: 28...63)
+        }
+    }
+
+    private func updatePointerAwareness(_ dt: Double) {
+        pointerGreetingCooldown = max(0, pointerGreetingCooldown - dt)
+        guard let frame = window?.frame else { return }
+
+        let mouse = NSEvent.mouseLocation
+        let dx = mouse.x - frame.midX
+        let dy = mouse.y - frame.midY
+        let distance = hypot(dx, dy)
+        eyeLook = max(-1, min(1, dx / 85))
+
+        if distance < 60 {
+            surprise = max(surprise, 0.7)
+            if mood == .sleeping {
+                mood = .idle
+                moodTimer = 1
+                speak("Oh! Hi.", for: 1.8)
+            }
+        }
+
+        if distance < 150 && pointerGreetingCooldown <= 0 &&
+           (mood == .idle || mood == .walking) {
+            speak(Bool.random() ? "Hi!" : "Hello there!", for: 2)
+            pointerGreetingCooldown = 32
+        }
+    }
+
+    private func speak(_ text: String, for duration: TimeInterval) {
+        speechHandler?(text, duration)
+    }
+
+    private func tryBeginWindowAdventure(on screen: NSScreen) -> Bool {
+        let currentX = window?.frame.midX ?? screen.frame.midX
+        let floor = screen.visibleFrame.minY
+        let candidates: [(rect: CGRect, startsLeft: Bool, distance: CGFloat)] =
+            windowSurfaces(on: screen).compactMap { rect in
+                guard rect.minY <= floor + 90,
+                      rect.maxY > floor + 150,
+                      rect.maxY < screen.visibleFrame.maxY - 100 else {
+                    return nil
+                }
+                let leftDistance = abs(currentX - rect.minX)
+                let rightDistance = abs(currentX - rect.maxX)
+                return (rect, leftDistance <= rightDistance,
+                        min(leftDistance, rightDistance))
+            }.sorted { $0.distance < $1.distance }
+
+        guard let choice = Array(candidates.prefix(4)).randomElement() else {
+            return false
+        }
+
+        adventureRect = choice.rect
+        adventureStartsLeft = choice.startsLeft
+        mood = .seekingWindow
+        moodTimer = 20
+        speak("Let's explore!", for: 1.8)
+        return true
+    }
+
+    private func windowSurfaces(on screen: NSScreen) -> [CGRect] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
+                as? [[String: Any]] else {
+            return []
+        }
+
+        let desktopTop = NSScreen.screens.map { $0.frame.maxY }.max()
+            ?? screen.frame.maxY
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+
+        return raw.compactMap { info in
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let ownerPID = info[kCGWindowOwnerPID as String] as? Int,
+                  ownerPID != Int(ownPID),
+                  let owner = info[kCGWindowOwnerName as String] as? String,
+                  !["Dock", "Window Server", "Smokey"].contains(owner),
+                  let rawBounds = info[kCGWindowBounds as String] as? NSDictionary else {
+                return nil
+            }
+
+            var cgRect = CGRect.zero
+            guard CGRectMakeWithDictionaryRepresentation(
+                    rawBounds as CFDictionary, &cgRect) else {
+                return nil
+            }
+
+            let rect = CGRect(x: cgRect.minX,
+                              y: desktopTop - cgRect.maxY,
+                              width: cgRect.width,
+                              height: cgRect.height)
+            guard rect.width >= 300, rect.height >= 180,
+                  rect.intersects(screen.frame) else {
+                return nil
+            }
+            return rect
+        }
+    }
+
+    private func prepareFallLanding() {
+        guard let win = window, let screen = win.screen ?? NSScreen.main else {
+            return
+        }
+
+        let floorSurface = screen.visibleFrame.minY + 4
+        let currentPaw = win.frame.minY + pawY
+        let catX = win.frame.midX
+        var landingSurfaceY = floorSurface
+        var landingRect: CGRect?
+
+        if exploresWindows {
+            for rect in windowSurfaces(on: screen) {
+                let surfaceY = rect.maxY
+                if catX > rect.minX + 24, catX < rect.maxX - 24,
+                   surfaceY <= currentPaw + 2, surfaceY > landingSurfaceY {
+                    landingSurfaceY = surfaceY
+                    landingRect = rect
+                }
+            }
+        }
+
+        fallLandingY = landingSurfaceY - pawY
+        fallLandingSurface = landingRect
     }
 
     private func updateBlink(_ dt: Double) {
@@ -405,21 +785,84 @@ final class CatView: NSView {
         if !dragging, hypot(p.x - pressPoint.x, p.y - pressPoint.y) < 3 { return }
         dragging = true
         mood = .held
+        rotation = 0
         speed = 0; targetSpeed = 0
+        adventureRect = nil
         win.setFrameOrigin(NSPoint(x: p.x - dragOffset.x, y: p.y - dragOffset.y))
     }
 
     override func mouseUp(with event: NSEvent) {
+        rotation = 0
+        prepareFallLanding()
         mood = .falling
         vy = dragging ? 0 : 190          // a plain click gets a small hop
+        speak(dragging ? "Wheee!" : (Bool.random() ? "Mrrp!" : "Boop!"),
+              for: 1.4)
         dragging = false
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Quit Smokey",
-                     action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        if let handler = contextMenuHandler {
+            handler(event)
+        } else {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Quit Smokey",
+                         action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+    }
+
+    // MARK: Menu controls
+
+    func sayHello() {
+        surprise = 1
+        speak("Hi! Good to see you.", for: 2.6)
+    }
+
+    func comeHere() {
+        guard let win = window, let screen = win.screen ?? NSScreen.main else { return }
+        let bounds = screen.visibleFrame
+        let mouse = NSEvent.mouseLocation
+        let x = max(bounds.minX - canvas / 2,
+                    min(bounds.maxX - canvas / 2, mouse.x - canvas / 2))
+        let y = bounds.minY - pawY + 4
+        win.setFrameOrigin(NSPoint(x: x, y: y))
+        mood = .idle
+        rotation = 0
+        speed = 0
+        targetSpeed = 0
+        adventureRect = nil
+        moodTimer = 1.5
+        speak("Here I am!", for: 2)
+    }
+
+    @discardableResult
+    func togglePaused() -> Bool {
+        paused.toggle()
+        if paused {
+            targetSpeed = 0
+            speak("Nap mode.", for: 1.8)
+        } else {
+            moodTimer = min(moodTimer, 1)
+            speak("Let's go!", for: 1.8)
+        }
+        return paused
+    }
+
+    @discardableResult
+    func toggleWindowExploration() -> Bool {
+        exploresWindows.toggle()
+        speak(exploresWindows ? "Window adventures on!"
+                              : "I'll stay on screen edges.",
+              for: 2.4)
+        return exploresWindows
+    }
+
+    func setPace(_ multiplier: CGFloat, name: String) {
+        paceMultiplier = multiplier
+        speak(name == "Playful" ? "Zoom!"
+              : name == "Calm" ? "Easy does it." : "Nice pace.",
+              for: 1.7)
     }
 
     // MARK: Drawing
@@ -435,11 +878,18 @@ final class CatView: NSView {
         let sy = CGFloat(squash)
 
         ctx.saveGState()
+        let hasFloorShadow = abs(rotation) < 0.01 &&
+            (mood == .idle || mood == .sleeping || mood == .walking ||
+             mood == .seekingWindow || mood == .windowTop)
+        if hasFloorShadow { drawShadow(ctx, bob: bob) }
+
+        ctx.translateBy(x: canvas / 2, y: canvas / 2)
+        ctx.rotate(by: rotation)
+        ctx.translateBy(x: -canvas / 2, y: -canvas / 2)
+
         ctx.translateBy(x: canvas / 2, y: 0)
         ctx.scaleBy(x: facing, y: 1)                     // mirror when facing left
         ctx.translateBy(x: -canvas / 2, y: 0)
-
-        drawShadow(ctx, bob: bob)
 
         ctx.saveGState()
         ctx.translateBy(x: 0, y: CGFloat(bob))
@@ -453,6 +903,16 @@ final class CatView: NSView {
 
         ctx.restoreGState()
         ctx.restoreGState()
+
+        if mood == .sleeping {
+            let text = NSAttributedString(
+                string: "z  z",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+                    .foregroundColor: NSColor(calibratedWhite: 0.25, alpha: 0.75)
+                ])
+            text.draw(at: NSPoint(x: 108, y: 106))
+        }
     }
 
     private func drawShadow(_ ctx: CGContext, bob: Double) {
@@ -474,45 +934,33 @@ final class CatView: NSView {
         p2 = rotated(p2, around: p0, by: a * 0.8)
         p3 = rotated(p3, around: p0, by: a)
 
-        // The plume is a run of overlapping discs. One clipped gradient makes
-        // the base feel deep and the outer coat silvery; softly overlapping
-        // shapes at the end make Smokey's white tail tip look grown-in rather
-        // than painted on.
+        // The plume is a run of overlapping discs. They are collected into one
+        // path per colour band and filled four times, rather than issuing a
+        // separate fill for every disc.
         let steps = 18
         var spine: [CGPoint] = []
-        let plume = CGMutablePath()
-        let tipShade = CGMutablePath()
-        let tipWhite = CGMutablePath()
+        let bands = [CGMutablePath(), CGMutablePath(), CGMutablePath(), CGMutablePath()]
         for i in 0...steps {
             let f = CGFloat(i) / CGFloat(steps)
             let p = cubicPoint(f, p0, p1, p2, p3)
             spine.append(p)
             // slim at the root, fullest through the middle, tapering to the tip
             let r = 3.0 + sin(f * .pi) * 3.8
-            let disc = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
-            plume.addEllipse(in: disc)
-            if f > 0.64 { tipShade.addEllipse(in: disc) }
-            if f > 0.75 { tipWhite.addEllipse(in: disc) }
+            let band: Int
+            if f > 0.76 { band = 3 } else if f > 0.62 { band = 2 } else { band = f < 0.25 ? 0 : 1 }
+            bands[band].addEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
         }
-
-        ctx.saveGState()
-        ctx.addPath(plume)
-        ctx.clip()
-        ctx.drawLinearGradient(Grad.tail, start: p0, end: p3, options: [.drawsAfterEndLocation])
-        ctx.restoreGState()
-
-        ctx.setFillColor(CC.whiteShade)
-        ctx.addPath(tipShade)
-        ctx.fillPath()
-        ctx.setFillColor(CC.white)
-        ctx.addPath(tipWhite)
-        ctx.fillPath()
+        for (band, color) in zip(bands, [CC.grey, CC.greyLight, CC.whiteShade, CC.white]) {
+            ctx.setFillColor(color)
+            ctx.addPath(band)
+            ctx.fillPath()
+        }
 
         // a few short hairs off the plume so the edge isn't a clean tube —
         // kept subtle, or they read as stray sticks rather than fur
         ctx.setLineWidth(1)
         ctx.setLineCap(.round)
-        for (i, f) in [0.20, 0.34, 0.48, 0.60, 0.72, 0.82, 0.91].enumerated() {
+        for (i, f) in [0.38, 0.55, 0.72].enumerated() {
             let idx = Int(CGFloat(f) * CGFloat(steps))
             guard idx > 0, idx < spine.count - 1 else { continue }
             let p = spine[idx]
@@ -521,10 +969,9 @@ final class CatView: NSView {
             let len = hypot(nx, ny); if len > 0 { nx /= len; ny /= len }
             let sign: CGFloat = i % 2 == 0 ? 1 : -1
             let r = 3.0 + sin(CGFloat(f) * .pi) * 3.8
-            ctx.setStrokeColor(f > 0.68 ? CC.tailWispWhite : CC.tailWispGrey)
+            ctx.setStrokeColor(f > 0.7 ? CC.tailWispWhite : CC.tailWispGrey)
             ctx.move(to: CGPoint(x: p.x + nx * sign * r * 0.5, y: p.y + ny * sign * r * 0.5))
-            ctx.addLine(to: CGPoint(x: p.x + nx * sign * (r + 2.6),
-                                    y: p.y + ny * sign * (r + 2.6)))
+            ctx.addLine(to: CGPoint(x: p.x + nx * sign * (r + 2), y: p.y + ny * sign * (r + 2)))
             ctx.strokePath()
         }
     }
@@ -566,20 +1013,6 @@ final class CatView: NSView {
             ctx.setStrokeColor(far ? CC.pawEdgeFar : CC.pawEdgeNear)
             ctx.setLineWidth(0.9)
             ctx.strokeEllipse(in: CGRect(x: x - 5.6, y: y - 1.5, width: 11.2, height: 7))
-
-            // Two tiny separations keep the paws soft but readable at desktop
-            // size. They move with the foot rather than being stamped on later.
-            if !far {
-                ctx.setStrokeColor(CC.toeLine)
-                ctx.setLineWidth(0.65)
-                ctx.setLineCap(.round)
-                for dx in [CGFloat(-1.8), CGFloat(1.8)] {
-                    ctx.move(to: CGPoint(x: x + dx, y: y - 0.1))
-                    ctx.addQuadCurve(to: CGPoint(x: x + dx * 1.15, y: y + 2.1),
-                                     control: CGPoint(x: x + dx * 1.3, y: y + 0.8))
-                }
-                ctx.strokePath()
-            }
         }
     }
 
@@ -603,51 +1036,15 @@ final class CatView: NSView {
                                    endCenter: c, endRadius: r, options: [])
         }
 
-        // The bib has its own fluffy edge, but remains clipped inside the torso
-        // so it joins the belly naturally.
-        ctx.setFillColor(furWhite.withAlphaComponent(0.88).cgColor)
-        ctx.addPath(Shapes.chest)
-        ctx.fillPath()
-
         // A soft shadow suggests the mass of the hindquarter without drawing a
         // hard ring across his side.
         let haunch = CGPoint(x: 40, y: 58)
         ctx.drawRadialGradient(Grad.haunch, startCenter: haunch, startRadius: 4,
                                endCenter: haunch, endRadius: 22, options: [])
-
-        // Sparse guard-hair glints make the grey coat read as long and silky,
-        // without turning the small sprite into noisy stripes.
-        ctx.setLineCap(.round)
-        ctx.setLineWidth(0.85)
-        ctx.setStrokeColor(CC.coatGlint)
-        for (a, c, b) in [
-            (CGPoint(x: 42, y: 70), CGPoint(x: 54, y: 76), CGPoint(x: 68, y: 72)),
-            (CGPoint(x: 34, y: 61), CGPoint(x: 45, y: 66), CGPoint(x: 57, y: 63)),
-            (CGPoint(x: 58, y: 68), CGPoint(x: 68, y: 73), CGPoint(x: 77, y: 69))
-        ] {
-            ctx.move(to: a)
-            ctx.addQuadCurve(to: b, control: c)
-        }
-        ctx.strokePath()
-
-        ctx.setStrokeColor(CC.coatShadow)
-        ctx.setLineWidth(1)
-        ctx.move(to: CGPoint(x: 35, y: 51))
-        ctx.addQuadCurve(to: CGPoint(x: 51, y: 49), control: CGPoint(x: 43, y: 45))
-        ctx.strokePath()
         ctx.restoreGState()
     }
 
     private func drawHead(_ ctx: CGContext) {
-        // A barely perceptible resting tilt gives the face life while Smokey is
-        // standing still. Surprise straightens it immediately.
-        let resting = abs(speed) < 2 && mood != .held
-        let tilt = resting ? CGFloat(sin(t * 0.72)) * 0.018 * CGFloat(1 - surprise) : 0
-        ctx.saveGState()
-        ctx.translateBy(x: headCX, y: headCY)
-        ctx.rotate(by: tilt)
-        ctx.translateBy(x: -headCX, y: -headCY)
-
         let tw = CGFloat(earTwitch)
         drawEar(ctx, cx: headCX - 12, cy: headCY + 13, tilt: -0.34 + tw * 0.20)
         drawEar(ctx, cx: headCX + 8,  cy: headCY + 15, tilt:  0.28 - tw * 0.16)
@@ -656,10 +1053,6 @@ final class CatView: NSView {
         ctx.setFillColor(CC.white)
         ctx.addPath(Shapes.ruff)
         ctx.fillPath()
-        ctx.setStrokeColor(furWhiteShade.withAlphaComponent(0.52).cgColor)
-        ctx.setLineWidth(0.7)
-        ctx.addPath(Shapes.ruff)
-        ctx.strokePath()
 
         let head = Shapes.head
         ctx.saveGState()
@@ -675,10 +1068,8 @@ final class CatView: NSView {
         ctx.fillPath()
         ctx.restoreGState()
 
-        drawFaceFur(ctx)
         drawEyes(ctx)
         drawMuzzle(ctx)
-        ctx.restoreGState()
     }
 
     private func drawEar(_ ctx: CGContext, cx: CGFloat, cy: CGFloat, tilt: CGFloat) {
@@ -712,40 +1103,10 @@ final class CatView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawFaceFur(_ ctx: CGContext) {
-        ctx.setLineCap(.round)
-
-        // Fine silver strands across the crown catch the light and soften the
-        // large grey mask.
-        ctx.setStrokeColor(CC.coatGlint)
-        ctx.setLineWidth(0.8)
-        for (x, lift) in [(CGFloat(88), CGFloat(3.0)),
-                          (CGFloat(93), CGFloat(3.8)),
-                          (CGFloat(104), CGFloat(3.1))] {
-            ctx.move(to: CGPoint(x: x - 2.2, y: headCY + 10))
-            ctx.addQuadCurve(to: CGPoint(x: x + 1.7, y: headCY + 12 + lift * 0.18),
-                             control: CGPoint(x: x, y: headCY + 13 + lift))
-        }
-        ctx.strokePath()
-
-        // Soft cheek flyaways are characteristic of a longhair. Keep them
-        // short enough to stay inside the click target and transparent window.
-        ctx.setStrokeColor(furWhite.withAlphaComponent(0.72).cgColor)
-        ctx.setLineWidth(0.85)
-        for (side, y) in [(CGFloat(-1), headCY - 6), (CGFloat(-1), headCY - 10),
-                          (CGFloat(1), headCY - 7), (CGFloat(1), headCY - 11)] {
-            let baseX = headCX + side * 13
-            ctx.move(to: CGPoint(x: baseX, y: y))
-            ctx.addQuadCurve(to: CGPoint(x: baseX + side * 5.0, y: y - 1.2),
-                             control: CGPoint(x: baseX + side * 3.0, y: y + 0.8))
-        }
-        ctx.strokePath()
-    }
-
     private func drawEyes(_ ctx: CGContext) {
         let open = CGFloat(1 - blinkAmount)
         let grow = 1 + CGFloat(surprise) * 0.3
-        let look = CGFloat(min(1, abs(Double(speed)) / 40)) * 1.2
+        let look = eyeLook * 1.4
 
         for (dx, scale) in [(CGFloat(-8), CGFloat(0.9)), (CGFloat(6), CGFloat(1.0))] {
             let cx = headCX + dx + look
@@ -772,44 +1133,20 @@ final class CatView: NSView {
             ctx.drawLinearGradient(Grad.eye, start: CGPoint(x: 0, y: eye.maxY),
                                    end: CGPoint(x: 0, y: eye.minY), options: [])
             ctx.setFillColor(CC.inkFill)
-            let pupilW = 2.35 + CGFloat(surprise) * 0.9
-            ctx.fillEllipse(in: CGRect(x: cx - pupilW / 2, y: cy - eh / 2,
-                                       width: pupilW, height: eh))
-
-            // A tiny warm fleck in the lower iris prevents the eye from reading
-            // as a flat traffic-light circle at small scale.
-            ctx.setFillColor(eyeGold.withAlphaComponent(0.72).cgColor)
-            ctx.fillEllipse(in: CGRect(x: cx - ew * 0.31, y: cy - eh * 0.25,
-                                       width: 1.15, height: 1.7))
+            ctx.fillEllipse(in: CGRect(x: cx - 1.5, y: cy - eh / 2, width: 3.0, height: eh))
             ctx.restoreGState()
 
             ctx.setStrokeColor(CC.eyeEdge)
             ctx.setLineWidth(1)
             ctx.strokeEllipse(in: eye)
 
-            // The heavier upper lid gives the eyes an almond silhouette without
-            // sacrificing the wide, friendly expression.
-            ctx.setStrokeColor(CC.inkFill)
-            ctx.setLineWidth(1.05)
-            ctx.setLineCap(.round)
-            ctx.move(to: CGPoint(x: eye.minX + 0.7, y: cy + eh * 0.12))
-            ctx.addQuadCurve(to: CGPoint(x: eye.maxX - 0.7, y: cy + eh * 0.13),
-                             control: CGPoint(x: cx, y: eye.maxY + 0.35))
-            ctx.strokePath()
-
             ctx.setFillColor(CC.catchlight)
             ctx.fillEllipse(in: CGRect(x: cx + 0.5, y: cy + eh / 4 - 0.5, width: 2.1, height: 2.1))
-            ctx.setFillColor(NSColor(white: 1, alpha: 0.58).cgColor)
-            ctx.fillEllipse(in: CGRect(x: cx - 1.7, y: cy - eh * 0.28, width: 0.8, height: 0.8))
         }
     }
 
     private func drawMuzzle(_ ctx: CGContext) {
         let nx = headCX + 6, ny = headCY - 5
-
-        ctx.setFillColor(CC.white)
-        ctx.addPath(Shapes.chin)
-        ctx.fillPath()
 
         let nose = CGMutablePath()
         nose.move(to: CGPoint(x: nx - 3, y: ny + 1.8))
@@ -819,8 +1156,6 @@ final class CatView: NSView {
         nose.closeSubpath()
         ctx.setFillColor(CC.nose)
         ctx.addPath(nose); ctx.fillPath()
-        ctx.setFillColor(NSColor(white: 1, alpha: 0.48).cgColor)
-        ctx.fillEllipse(in: CGRect(x: nx - 1.8, y: ny + 0.25, width: 1.45, height: 0.7))
 
         ctx.setStrokeColor(CC.mouth)
         ctx.setLineWidth(1.1)
@@ -833,19 +1168,11 @@ final class CatView: NSView {
         ctx.addQuadCurve(to: CGPoint(x: nx + 4, y: ny - 3.6), control: CGPoint(x: nx + 2.1, y: ny - 5.6))
         ctx.strokePath()
 
-        // Dark follicle dots anchor the pale whiskers to the muzzle.
-        ctx.setFillColor(CC.whiskerRoot)
-        for p in [CGPoint(x: nx + 3.8, y: ny + 0.6),
-                  CGPoint(x: nx + 4.8, y: ny - 1.2),
-                  CGPoint(x: nx + 2.9, y: ny - 2.1)] {
-            ctx.fillEllipse(in: CGRect(x: p.x - 0.42, y: p.y - 0.42, width: 0.84, height: 0.84))
-        }
-
         // Whiskers sweep forward only. Ones drawn backwards land on top of his
         // own body and read as scratches, and they'd also overflow the window
         // when he turns around.
         ctx.setStrokeColor(CC.whisker)
-        ctx.setLineWidth(0.82)
+        ctx.setLineWidth(0.9)
         for (dy, len) in [(CGFloat(2), CGFloat(13)), (CGFloat(-0.5), CGFloat(14.5)),
                           (CGFloat(-3), CGFloat(12))] {
             ctx.move(to: CGPoint(x: nx + 3, y: ny + dy))
