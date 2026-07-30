@@ -5,41 +5,31 @@ import Cocoa
 
 // MARK: - Geometry (view space, origin bottom-left, cat faces right)
 
-let canvas: CGFloat = 140
+// These dimensions and local coordinates mirror the Windows WPF renderer.
+// Keeping one 220-point canvas and the same silhouette on both platforms makes
+// Smokey look like the same character instead of two platform-specific cats.
+let canvas: CGFloat = 220
 
-private let pawY: CGFloat = 28          // where the paws plant
-
-private let headCX: CGFloat = 97, headCY: CGFloat = 78
-private let headR: CGFloat = 17
-
-private let tailRoot = CGPoint(x: 32, y: 62)
-
-/// Torso outline, clockwise from the rear. Fur is added along this outline,
-/// so the silhouette stays cat-shaped instead of being an ellipse in a wig.
-private let torso: [CGPoint] = [
-    CGPoint(x: 30, y: 64),   // rear
-    CGPoint(x: 37, y: 78),   // hip
-    CGPoint(x: 58, y: 75),   // dip along the back
-    CGPoint(x: 77, y: 79),   // shoulder
-    CGPoint(x: 89, y: 70),   // neck
-    CGPoint(x: 92, y: 56),   // chest
-    CGPoint(x: 84, y: 46),   // front of the belly
-    CGPoint(x: 60, y: 43),   // belly
-    CGPoint(x: 42, y: 47),   // rear of the belly
-]
+private let pawY: CGFloat = 45
+private let petCenterX: CGFloat = 110
+private let petCenterY: CGFloat = 90
+private let headCX: CGFloat = 47
+private let headCY: CGFloat = 23
+private let headR: CGFloat = 22
+private let tailRoot = CGPoint(x: -42, y: 3)
 
 // MARK: - Palette (sampled from Smokey)
 
-private let furGrey       = NSColor(srgbRed: 0.45, green: 0.46, blue: 0.51, alpha: 1)
-private let furGreyDark   = NSColor(srgbRed: 0.31, green: 0.32, blue: 0.37, alpha: 1)
-private let furGreyLight  = NSColor(srgbRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
-private let furWhite      = NSColor(srgbRed: 0.97, green: 0.96, blue: 0.94, alpha: 1)
-private let furWhiteShade = NSColor(srgbRed: 0.87, green: 0.86, blue: 0.83, alpha: 1)
-private let nosePink      = NSColor(srgbRed: 0.90, green: 0.62, blue: 0.64, alpha: 1)
-private let earPink       = NSColor(srgbRed: 0.83, green: 0.62, blue: 0.62, alpha: 1)
-private let eyeGold       = NSColor(srgbRed: 0.68, green: 0.71, blue: 0.38, alpha: 1)
-private let eyeGoldDeep   = NSColor(srgbRed: 0.49, green: 0.53, blue: 0.25, alpha: 1)
-private let ink           = NSColor(srgbRed: 0.13, green: 0.12, blue: 0.12, alpha: 1)
+private let furGrey       = NSColor(srgbRed: 112 / 255, green: 116 / 255, blue: 130 / 255, alpha: 1)
+private let furGreyDark   = NSColor(srgbRed: 73 / 255, green: 77 / 255, blue: 91 / 255, alpha: 1)
+private let furGreyLight  = NSColor(srgbRed: 160 / 255, green: 165 / 255, blue: 177 / 255, alpha: 1)
+private let furWhite      = NSColor(srgbRed: 246 / 255, green: 244 / 255, blue: 239 / 255, alpha: 1)
+private let furWhiteShade = NSColor(srgbRed: 221 / 255, green: 218 / 255, blue: 211 / 255, alpha: 1)
+private let nosePink      = NSColor(srgbRed: 229 / 255, green: 157 / 255, blue: 164 / 255, alpha: 1)
+private let earPink       = NSColor(srgbRed: 208 / 255, green: 148 / 255, blue: 155 / 255, alpha: 1)
+private let eyeGold       = NSColor(srgbRed: 174 / 255, green: 183 / 255, blue: 95 / 255, alpha: 1)
+private let eyeGoldDeep   = NSColor(srgbRed: 118 / 255, green: 132 / 255, blue: 52 / 255, alpha: 1)
+private let ink           = NSColor(srgbRed: 35 / 255, green: 32 / 255, blue: 33 / 255, alpha: 1)
 
 // MARK: - Path helpers
 
@@ -168,8 +158,10 @@ private enum CC {
     static let tailWispGrey  = furGreyLight.withAlphaComponent(0.5).cgColor
     static let eyeEdge       = furGreyDark.withAlphaComponent(0.7).cgColor
     static let catchlight    = NSColor(white: 1, alpha: 0.9).cgColor
-    static let mouth         = furGreyDark.withAlphaComponent(0.65).cgColor
-    static let whisker       = NSColor(white: 1, alpha: 0.75).cgColor
+    static let mouth         = furGreyDark.cgColor
+    static let whisker       = NSColor(white: 1, alpha: 220 / 255).cgColor
+    static let softOutline   = NSColor(srgbRed: 53 / 255, green: 55 / 255,
+                                       blue: 67 / 255, alpha: 88 / 255).cgColor
 }
 
 private enum Grad {
@@ -177,7 +169,7 @@ private enum Grad {
 
     static let body = CGGradient(colorsSpace: rgb,
                                  colors: [CC.greyLight, CC.grey, CC.greyDark] as CFArray,
-                                 locations: [0, 0.6, 1])!
+                                 locations: [0, 0.52, 1])!
     static let head = CGGradient(colorsSpace: rgb,
                                  colors: [CC.greyLight, CC.grey] as CFArray,
                                  locations: [0, 1])!
@@ -201,15 +193,91 @@ private enum Grad {
 /// is far too much to redo 60 times a second. None of these shapes change between
 /// frames — only the transform above them does — so they are built once.
 private enum Shapes {
-    static let body = furred(torso, bumps: 11, amp: 1.3)
-    static let ruff = furredOval(cx: headCX - 9, cy: headCY - 9, rx: 14, ry: 12,
-                                 bumps: 10, amp: 2.0, phase: 0.6)
-    static let head = furredOval(cx: headCX, cy: headCY, rx: headR, ry: headR - 1,
-                                 bumps: 12, amp: 1.4, phase: 0.3)
-    static let muzzle = furredOval(cx: headCX + 4, cy: headCY - 8, rx: 13, ry: 9,
-                                   bumps: 9, amp: 1.2, phase: 2.0)
-    static let blaze = furredOval(cx: headCX + 1, cy: headCY + 4, rx: 5, ry: 9,
-                                  bumps: 7, amp: 0.9, phase: 0.9)
+    // Retained for the legacy drawing helpers below; the active renderer uses
+    // the matching Windows ellipses and paths in drawWindowsHead.
+    static let ruff = CGPath(ellipseIn: CGRect(x: 20, y: -9, width: 36, height: 34),
+                             transform: nil)
+    static let head = CGPath(ellipseIn: CGRect(x: 23, y: 1, width: 48, height: 44),
+                             transform: nil)
+
+    static let body: CGPath = {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: -51, y: -8))
+        p.addCurve(to: CGPoint(x: -26, y: 28),
+                   control1: CGPoint(x: -52, y: 9),
+                   control2: CGPoint(x: -42, y: 25))
+        p.addCurve(to: CGPoint(x: 14, y: 27),
+                   control1: CGPoint(x: -10, y: 31),
+                   control2: CGPoint(x: 2, y: 24))
+        p.addCurve(to: CGPoint(x: 43, y: 4),
+                   control1: CGPoint(x: 29, y: 29),
+                   control2: CGPoint(x: 41, y: 18))
+        p.addCurve(to: CGPoint(x: 16, y: -28),
+                   control1: CGPoint(x: 47, y: -11),
+                   control2: CGPoint(x: 34, y: -26))
+        p.addCurve(to: CGPoint(x: -51, y: -8),
+                   control1: CGPoint(x: -5, y: -31),
+                   control2: CGPoint(x: -39, y: -28))
+        p.closeSubpath()
+        return p
+    }()
+
+    static let chest: CGPath = {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: 21, y: 21))
+        p.addCurve(to: CGPoint(x: 39, y: -10),
+                   control1: CGPoint(x: 36, y: 18),
+                   control2: CGPoint(x: 43, y: 6))
+        p.addCurve(to: CGPoint(x: 10, y: -27),
+                   control1: CGPoint(x: 36, y: -24),
+                   control2: CGPoint(x: 24, y: -29))
+        p.addCurve(to: CGPoint(x: 17, y: 2),
+                   control1: CGPoint(x: 20, y: -18),
+                   control2: CGPoint(x: 17, y: -7))
+        p.addCurve(to: CGPoint(x: 21, y: 21),
+                   control1: CGPoint(x: 17, y: 10),
+                   control2: CGPoint(x: 17, y: 16))
+        p.closeSubpath()
+        return p
+    }()
+
+    static let muzzle: CGPath = {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: 34, y: 17))
+        p.addCurve(to: CGPoint(x: 48, y: 4),
+                   control1: CGPoint(x: 35, y: 8),
+                   control2: CGPoint(x: 40, y: 2))
+        p.addCurve(to: CGPoint(x: 64, y: 16),
+                   control1: CGPoint(x: 54, y: 2),
+                   control2: CGPoint(x: 64, y: 8))
+        p.addCurve(to: CGPoint(x: 49, y: 15),
+                   control1: CGPoint(x: 60, y: 13),
+                   control2: CGPoint(x: 55, y: 14))
+        p.addCurve(to: CGPoint(x: 34, y: 17),
+                   control1: CGPoint(x: 43, y: 13),
+                   control2: CGPoint(x: 38, y: 13))
+        p.closeSubpath()
+        return p
+    }()
+
+    static let blaze: CGPath = {
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: 43, y: 44))
+        p.addCurve(to: CGPoint(x: 51, y: 29),
+                   control1: CGPoint(x: 47, y: 39),
+                   control2: CGPoint(x: 51, y: 36))
+        p.addCurve(to: CGPoint(x: 45, y: 18),
+                   control1: CGPoint(x: 51, y: 24),
+                   control2: CGPoint(x: 48, y: 20))
+        p.addCurve(to: CGPoint(x: 40, y: 36),
+                   control1: CGPoint(x: 42, y: 25),
+                   control2: CGPoint(x: 39, y: 30))
+        p.addCurve(to: CGPoint(x: 43, y: 44),
+                   control1: CGPoint(x: 40, y: 39),
+                   control2: CGPoint(x: 41, y: 42))
+        p.closeSubpath()
+        return p
+    }()
 }
 
 // MARK: - Behavior
@@ -283,7 +351,7 @@ final class CatView: NSView {
         // Only the cat is clickable. The rest of the window is click-through,
         // so it never gets between the user and their actual work.
         let p = convert(point, from: superview)
-        let box = NSRect(x: 14, y: pawY - 8, width: canvas - 22, height: 86)
+        let box = NSRect(x: 22, y: pawY - 10, width: canvas - 44, height: 125)
         return box.contains(p) ? self : nil
     }
 
@@ -432,7 +500,10 @@ final class CatView: NSView {
                 facing = adventureStartsLeft ? 1 : -1
                 speed = facing * 34 * paceMultiplier
                 targetSpeed = speed
-                origin.x = (adventureStartsLeft ? surface.minX + 42 : surface.maxX - 42) - canvas / 2
+                let edgeInset = canvas / 2 - pawY
+                origin.x = (adventureStartsLeft
+                    ? surface.minX + edgeInset
+                    : surface.maxX - edgeInset) - canvas / 2
                 moodTimer = Double.random(in: 3...6)
             }
 
@@ -448,9 +519,10 @@ final class CatView: NSView {
             origin.x += speed * dt
             moodTimer -= dt
             let center = origin.x + canvas / 2
+            let edgeInset = canvas / 2 - pawY - 4
             let reachedEdge = facing > 0
-                ? center >= surface.maxX - 38
-                : center <= surface.minX + 38
+                ? center >= surface.maxX - edgeInset
+                : center <= surface.minX + edgeInset
             if reachedEdge || moodTimer <= 0 {
                 adventureStartsLeft = facing < 0
                 let edge = adventureStartsLeft ? surface.minX : surface.maxX
@@ -873,7 +945,6 @@ final class CatView: NSView {
 
         let walking = abs(speed) > 2
         let cycle = stepPhase
-        // Bob on footfalls while walking; breathe slowly while standing.
         let bob = walking ? abs(sin(cycle)) * 2.4 : sin(t * 1.5) * 0.8
         let sy = CGFloat(squash)
 
@@ -883,25 +954,19 @@ final class CatView: NSView {
              mood == .seekingWindow || mood == .windowTop)
         if hasFloorShadow { drawShadow(ctx, bob: bob) }
 
-        ctx.translateBy(x: canvas / 2, y: canvas / 2)
+        ctx.translateBy(x: petCenterX, y: petCenterY + CGFloat(bob))
         ctx.rotate(by: rotation)
-        ctx.translateBy(x: -canvas / 2, y: -canvas / 2)
+        ctx.scaleBy(x: facing, y: 1)
+        ctx.translateBy(x: 0, y: -pawY)
+        ctx.scaleBy(x: 1 / sy, y: sy)
+        ctx.translateBy(x: 0, y: pawY)
 
-        ctx.translateBy(x: canvas / 2, y: 0)
-        ctx.scaleBy(x: facing, y: 1)                     // mirror when facing left
-        ctx.translateBy(x: -canvas / 2, y: 0)
+        drawWindowsTail(ctx)
+        drawWindowsLegs(ctx, cycle: cycle, walking: walking, far: true)
+        drawWindowsBody(ctx)
+        drawWindowsLegs(ctx, cycle: cycle, walking: walking, far: false)
+        drawWindowsHead(ctx)
 
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: CGFloat(bob))
-        ctx.translateBy(x: 0, y: pawY); ctx.scaleBy(x: 1 / sy, y: sy); ctx.translateBy(x: 0, y: -pawY)
-
-        drawTail(ctx)
-        drawLegs(ctx, cycle: cycle, walking: walking, far: true)
-        drawBody(ctx)
-        drawLegs(ctx, cycle: cycle, walking: walking, far: false)
-        drawHead(ctx)
-
-        ctx.restoreGState()
         ctx.restoreGState()
 
         if mood == .sleeping {
@@ -911,15 +976,27 @@ final class CatView: NSView {
                     .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
                     .foregroundColor: NSColor(calibratedWhite: 0.25, alpha: 0.75)
                 ])
-            text.draw(at: NSPoint(x: 108, y: 106))
+            text.draw(at: NSPoint(x: 154, y: 136))
         }
     }
 
     private func drawShadow(_ ctx: CGContext, bob: Double) {
-        let l = CGFloat(bob) / 2.4
-        let w = 72 - l * 8
-        ctx.setFillColor(NSColor(white: 0, alpha: max(0.05, 0.18 - Double(l) * 0.05)).cgColor)
-        ctx.fillEllipse(in: NSRect(x: 62 - w / 2, y: pawY - 7, width: w, height: 9))
+        let center = CGPoint(x: petCenterX - 2, y: petCenterY - pawY - 2)
+        let shadow = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [
+                NSColor(srgbRed: 28 / 255, green: 29 / 255, blue: 35 / 255,
+                        alpha: 72 / 255).cgColor,
+                NSColor(srgbRed: 28 / 255, green: 29 / 255, blue: 35 / 255,
+                        alpha: 0).cgColor
+            ] as CFArray,
+            locations: [0, 1])!
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.scaleBy(x: 1, y: 9 / 57)
+        ctx.drawRadialGradient(shadow, startCenter: .zero, startRadius: 0,
+                               endCenter: .zero, endRadius: 57, options: [])
+        ctx.restoreGState()
     }
 
     private func drawTail(_ ctx: CGContext) {
@@ -1178,6 +1255,271 @@ final class CatView: NSView {
             ctx.move(to: CGPoint(x: nx + 3, y: ny + dy))
             ctx.addQuadCurve(to: CGPoint(x: nx + 3 + len, y: ny + dy - 2),
                              control: CGPoint(x: nx + 3 + len * 0.5, y: ny + dy + 1.2))
+        }
+        ctx.strokePath()
+    }
+
+    // MARK: Shared Windows visual design
+
+    private func drawWindowsTail(_ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: tailRoot.x, y: tailRoot.y)
+        ctx.rotate(by: CGFloat(tailAngle) * 32 * .pi / 180)
+        ctx.translateBy(x: -tailRoot.x, y: -tailRoot.y)
+
+        let tail = CGMutablePath()
+        tail.move(to: CGPoint(x: -42, y: 3))
+        tail.addCurve(to: CGPoint(x: -58, y: 55),
+                      control1: CGPoint(x: -62, y: 7),
+                      control2: CGPoint(x: -75, y: 36))
+        ctx.setStrokeColor(CC.grey)
+        ctx.setLineWidth(13)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addPath(tail)
+        ctx.strokePath()
+
+        let highlight = CGMutablePath()
+        highlight.move(to: CGPoint(x: -65, y: 34))
+        highlight.addCurve(to: CGPoint(x: -57, y: 55),
+                           control1: CGPoint(x: -69, y: 43),
+                           control2: CGPoint(x: -64, y: 52))
+        ctx.setStrokeColor(CC.white)
+        ctx.setLineWidth(12)
+        ctx.addPath(highlight)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawWindowsLegs(_ ctx: CGContext, cycle: Double,
+                                 walking: Bool, far: Bool) {
+        let offset = far ? Double.pi : 0
+        let legs: [(CGFloat, Bool)] = far
+            ? [(-28, true), (12, false)]
+            : [(-18, true), (27, false)]
+
+        ctx.saveGState()
+        ctx.setAlpha(far ? 0.68 : 1)
+        for (i, leg) in legs.enumerated() {
+            let movement: Double
+            if mood == .held {
+                movement = sin(t * 5.5 + offset + Double(i) * .pi) * 0.7
+            } else {
+                movement = walking
+                    ? sin(cycle + offset + (i == 0 ? .pi : 0))
+                    : 0
+            }
+
+            let swing = CGFloat(movement) * 5.2
+            let raise = max(0, CGFloat(movement)) * 4.2
+            let x = leg.0 + swing
+            let topY = -17 - raise
+            let legHeight = max(1, topY + pawY)
+
+            ctx.setFillColor(leg.1 ? CC.grey : CC.white)
+            let legRect = CGRect(x: x - 4.2, y: -pawY,
+                                 width: 8.4, height: legHeight)
+            let capsule = CGPath(roundedRect: legRect, cornerWidth: 4.2,
+                                 cornerHeight: 4.2, transform: nil)
+            ctx.addPath(capsule)
+            ctx.fillPath()
+            if !leg.1 {
+                ctx.setStrokeColor(CC.whiteShade)
+                ctx.setLineWidth(0.8)
+                ctx.addPath(capsule)
+                ctx.strokePath()
+            }
+
+            let paw = CGRect(x: x + 1.1 - 6.5, y: -pawY - 4.2,
+                             width: 13, height: 8.4)
+            ctx.setFillColor(CC.white)
+            ctx.fillEllipse(in: paw)
+            ctx.setStrokeColor(CC.whiteShade)
+            ctx.setLineWidth(0.8)
+            ctx.strokeEllipse(in: paw)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawWindowsBody(_ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.addPath(Shapes.body)
+        ctx.clip()
+        ctx.drawLinearGradient(Grad.body, start: CGPoint(x: 0, y: 31),
+                               end: CGPoint(x: 0, y: -31), options: [])
+        ctx.restoreGState()
+
+        ctx.setStrokeColor(CC.softOutline)
+        ctx.setLineWidth(0.8)
+        ctx.addPath(Shapes.body)
+        ctx.strokePath()
+
+        ctx.setFillColor(CC.white)
+        ctx.addPath(Shapes.chest)
+        ctx.fillPath()
+
+        ctx.saveGState()
+        ctx.translateBy(x: 11, y: -15)
+        ctx.scaleBy(x: 1, y: 17 / 29)
+        ctx.drawRadialGradient(Grad.whiteWash, startCenter: .zero, startRadius: 0,
+                               endCenter: .zero, endRadius: 29, options: [])
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.translateBy(x: -31, y: -4)
+        ctx.scaleBy(x: 19 / 20, y: 1)
+        ctx.drawRadialGradient(Grad.haunch, startCenter: .zero, startRadius: 4,
+                               endCenter: .zero, endRadius: 20, options: [])
+        ctx.restoreGState()
+    }
+
+    private func drawWindowsHead(_ ctx: CGContext) {
+        let tw = CGFloat(earTwitch)
+        drawWindowsEar(ctx, center: CGPoint(x: 37, y: 40),
+                       angle: (17 - tw * 12) * .pi / 180)
+        drawWindowsEar(ctx, center: CGPoint(x: 57, y: 41),
+                       angle: (-15 + tw * 10) * .pi / 180)
+
+        ctx.setFillColor(CC.white)
+        ctx.fillEllipse(in: CGRect(x: 20, y: -9, width: 36, height: 34))
+
+        let head = CGRect(x: 23, y: 1, width: 48, height: 44)
+        ctx.saveGState()
+        ctx.addEllipse(in: head)
+        ctx.clip()
+        ctx.drawLinearGradient(Grad.head, start: CGPoint(x: 0, y: 45),
+                               end: CGPoint(x: 0, y: 1), options: [])
+        ctx.restoreGState()
+
+        ctx.setStrokeColor(CC.softOutline)
+        ctx.setLineWidth(0.8)
+        ctx.strokeEllipse(in: head)
+
+        ctx.setFillColor(CC.white)
+        ctx.addPath(Shapes.muzzle)
+        ctx.fillPath()
+        ctx.addPath(Shapes.blaze)
+        ctx.fillPath()
+
+        drawWindowsEyes(ctx)
+        drawWindowsMuzzle(ctx)
+    }
+
+    private func drawWindowsEar(_ ctx: CGContext, center: CGPoint,
+                                angle: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: angle)
+
+        let outer = CGMutablePath()
+        outer.move(to: CGPoint(x: -9, y: -6))
+        outer.addLine(to: CGPoint(x: 0, y: 16))
+        outer.addLine(to: CGPoint(x: 9, y: -6))
+        outer.closeSubpath()
+        ctx.setFillColor(CC.grey)
+        ctx.addPath(outer)
+        ctx.fillPath()
+        ctx.setStrokeColor(CC.softOutline)
+        ctx.setLineWidth(0.8)
+        ctx.addPath(outer)
+        ctx.strokePath()
+
+        let inner = CGMutablePath()
+        inner.move(to: CGPoint(x: -5, y: -3))
+        inner.addLine(to: CGPoint(x: 0, y: 10))
+        inner.addLine(to: CGPoint(x: 5, y: -3))
+        inner.closeSubpath()
+        ctx.setFillColor(CC.earInner)
+        ctx.addPath(inner)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    private func drawWindowsEyes(_ ctx: CGContext) {
+        let open = max(0.05, min(1, CGFloat(1 - blinkAmount)))
+        let grow = 1 + CGFloat(surprise) * 0.22
+
+        for (baseX, scale) in [(CGFloat(40), CGFloat(0.93)),
+                               (CGFloat(55), CGFloat(1.0))] {
+            let cx = baseX + eyeLook * 1.5
+            let cy: CGFloat = 25
+
+            if open < 0.17 {
+                ctx.setStrokeColor(CC.inkFill)
+                ctx.setLineWidth(1.6)
+                ctx.setLineCap(.round)
+                ctx.move(to: CGPoint(x: cx - 4, y: cy))
+                ctx.addCurve(to: CGPoint(x: cx + 4, y: cy),
+                             control1: CGPoint(x: cx - 2, y: cy - 2.8),
+                             control2: CGPoint(x: cx + 2, y: cy - 2.8))
+                ctx.strokePath()
+                continue
+            }
+
+            let width = 8.8 * scale * grow
+            let height = 10.4 * open * grow
+            let eye = CGRect(x: cx - width / 2, y: cy - height / 2,
+                             width: width, height: height)
+
+            ctx.saveGState()
+            ctx.addEllipse(in: eye)
+            ctx.clip()
+            ctx.drawLinearGradient(Grad.eye, start: CGPoint(x: 0, y: eye.maxY),
+                                   end: CGPoint(x: 0, y: eye.minY), options: [])
+            let pupilX = cx + eyeLook * 0.5
+            let pupilRadiusY = max(2.2, height / 2)
+            ctx.setFillColor(CC.inkFill)
+            ctx.fillEllipse(in: CGRect(x: pupilX - 1.55,
+                                       y: cy - pupilRadiusY,
+                                       width: 3.1,
+                                       height: pupilRadiusY * 2))
+            ctx.restoreGState()
+
+            ctx.setStrokeColor(CC.eyeEdge)
+            ctx.setLineWidth(0.8)
+            ctx.strokeEllipse(in: eye)
+
+            ctx.setFillColor(CC.catchlight)
+            ctx.fillEllipse(in: CGRect(x: cx + 0.65,
+                                       y: cy + height * 0.22 - 1.15,
+                                       width: 2.3, height: 2.3))
+        }
+    }
+
+    private func drawWindowsMuzzle(_ ctx: CGContext) {
+        let nose = CGMutablePath()
+        nose.move(to: CGPoint(x: 48, y: 16))
+        nose.addLine(to: CGPoint(x: 55, y: 16))
+        nose.addCurve(to: CGPoint(x: 48, y: 16),
+                      control1: CGPoint(x: 54, y: 12),
+                      control2: CGPoint(x: 50, y: 12))
+        nose.closeSubpath()
+        ctx.setFillColor(CC.nose)
+        ctx.addPath(nose)
+        ctx.fillPath()
+
+        ctx.setStrokeColor(CC.mouth)
+        ctx.setLineWidth(1.15)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: 51.5, y: 13))
+        ctx.addLine(to: CGPoint(x: 51.5, y: 10))
+        ctx.addCurve(to: CGPoint(x: 45, y: 9),
+                     control1: CGPoint(x: 49, y: 7),
+                     control2: CGPoint(x: 46, y: 8))
+        ctx.move(to: CGPoint(x: 51.5, y: 10))
+        ctx.addCurve(to: CGPoint(x: 58, y: 9),
+                     control1: CGPoint(x: 54, y: 7),
+                     control2: CGPoint(x: 57, y: 8))
+        ctx.strokePath()
+
+        ctx.setStrokeColor(CC.whisker)
+        ctx.setLineWidth(1.05)
+        ctx.setLineCap(.round)
+        for y in [CGFloat(15), CGFloat(11.5), CGFloat(8)] {
+            ctx.move(to: CGPoint(x: 57, y: y))
+            ctx.addCurve(to: CGPoint(x: 75, y: y - 1),
+                         control1: CGPoint(x: 63, y: y + 1),
+                         control2: CGPoint(x: 69, y: y + 1))
         }
         ctx.strokePath()
     }
