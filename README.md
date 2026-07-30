@@ -1,9 +1,10 @@
 # Smokey Desktop Pet
 
 Smokey is a friendly grey-and-white desktop cat for **macOS and Windows**. Both
-versions share the same personality and core behavior: walking, napping,
-pointer awareness, speech bubbles, screen-edge climbing, app-window adventures,
-drag/drop physics, and local controls.
+versions use the same rounded visual design, proportions, colors, personality,
+and core behavior: walking, napping, pointer awareness, speech bubbles,
+screen-edge climbing, app-window adventures, drag/drop physics, and local
+controls.
 
 ![Smokey pose sheet](preview.png)
 
