@@ -8,8 +8,11 @@ APP="Smokey.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
-swiftc -swift-version 5 -O Cat.swift main.swift \
-  -framework Cocoa -framework ServiceManagement \
+swiftc -swift-version 5 -O \
+  Cat.swift Persistence.swift SystemWatch.swift WorkCompanion.swift \
+  QuickActions.swift Personality.swift main.swift \
+  -framework Cocoa -framework ServiceManagement -framework IOKit \
+  -framework Network \
   -o "$APP/Contents/MacOS/Smokey"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'

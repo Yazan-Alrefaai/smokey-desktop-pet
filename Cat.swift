@@ -10,6 +10,14 @@ import Cocoa
 // Smokey look like the same character instead of two platform-specific cats.
 let canvas: CGFloat = 220
 
+/// Something Smokey wants to say. Urgent remarks jump the queue, linger longer,
+/// and wake him up.
+struct SmokeyRemark {
+    var text: String
+    var duration: TimeInterval = 3.4
+    var urgent = false
+}
+
 private let pawY: CGFloat = 45
 private let petCenterX: CGFloat = 110
 private let petCenterY: CGFloat = 90
@@ -306,7 +314,15 @@ final class CatView: NSView {
     var t: Double = 0
     var stepPhase: Double = 0
 
-    var mood: Mood = .idle
+    var mood: Mood = .idle {
+        didSet {
+            guard mood != oldValue else { return }
+            stateAge = 0
+            stalledFor = 0
+            previousOrigin = nil
+            sinceSurfaceCheck = 0
+        }
+    }
     var moodTimer: Double = 1.0
     var facing: CGFloat = 1              // +1 right, -1 left
     var speed: CGFloat = 0               // points/sec, signed
@@ -330,8 +346,20 @@ final class CatView: NSView {
     var paused = false
     var exploresWindows = true
     var paceMultiplier: CGFloat = 1
+    /// Set while the user is away from the machine.
+    var drowsy = false
+    /// Set while the user is deep in a working stretch: Smokey stays on the
+    /// floor and off their windows.
+    var calmMode = false
     var speechHandler: ((String, TimeInterval) -> Void)?
     var contextMenuHandler: ((NSEvent) -> Void)?
+    var doubleClickHandler: ((NSEvent) -> Void)?
+    /// Called on a plain click so the personality layer can pick the line.
+    var petHandler: (() -> Void)?
+    var napHandler: (() -> Void)?
+    /// When true the ambient chatter is driven from outside instead of the
+    /// built-in random timer.
+    var externalChatter = false
 
     private var dragOffset: NSPoint = .zero
     private var dragging = false
@@ -341,9 +369,22 @@ final class CatView: NSView {
     private var pointerGreetingCooldown: Double = 0
     private var screenWallIsLeft = false
     private var adventureRect: CGRect?
+    private var adventureWindowID: CGWindowID?
     private var adventureStartsLeft = false
     private var fallLandingY: CGFloat?
     private var fallLandingSurface: CGRect?
+    private var fallLandingWindowID: CGWindowID?
+
+    /// Watchdog state. Any airborne pose that stops making progress — because
+    /// the window it was aiming at moved, closed, or was never reachable — gets
+    /// dropped back to the floor instead of freezing there.
+    private var stateAge: Double = 0
+    private var stalledFor: Double = 0
+    private var previousOrigin: CGPoint?
+    /// Pinned for the duration of a climb so a window straddling two displays
+    /// cannot swap the geometry mid-move.
+    private var lockedScreen: NSScreen?
+    private var sinceSurfaceCheck: Double = 0
 
     override var isFlipped: Bool { false }
 
@@ -400,14 +441,17 @@ final class CatView: NSView {
             targetSpeed = 0
             moodTimer = Double.random(in: 0.7...1.8)
         } else {
-            if exploresWindows && Double.random(in: 0...1) < 0.26,
+            if exploresWindows && !calmMode && Double.random(in: 0...1) < 0.26,
                tryBeginWindowAdventure(on: screen) {
                 return
             }
-            if Double.random(in: 0...1) < 0.15 {
+            // A drowsy cat naps far more often and for much longer.
+            if Double.random(in: 0...1) < (drowsy ? 0.75 : 0.15) {
                 mood = .sleeping
                 targetSpeed = 0
-                moodTimer = Double.random(in: 4.0...9.0)
+                moodTimer = drowsy ? Double.random(in: 20...45)
+                                   : Double.random(in: 4.0...9.0)
+                napHandler?()
                 return
             }
 
@@ -427,7 +471,20 @@ final class CatView: NSView {
     }
 
     private func moveWindow(_ dt: Double) {
-        guard let win = window, let screen = win.screen ?? NSScreen.main else { return }
+        guard let win = window else { return }
+        // While airborne the screen is pinned: a cat halfway up a window edge
+        // must not have the geometry swapped out from under it.
+        let screen: NSScreen
+        if isAirborne, let locked = lockedScreen {
+            screen = locked
+        } else {
+            guard let current = win.screen ?? NSScreen.main else { return }
+            screen = current
+            lockedScreen = isAirborne ? current : nil
+        }
+
+        if isAirborne { revalidateSurface(dt) }
+
         let bounds = screen.visibleFrame
         let ground = bounds.minY - pawY + 4      // window origin that puts paws on the floor
         let ceiling = bounds.maxY - (canvas - pawY)
@@ -445,6 +502,7 @@ final class CatView: NSView {
                 rotation = 0
                 if let surface = fallLandingSurface {
                     adventureRect = surface
+                    adventureWindowID = fallLandingWindowID
                     mood = .windowTop
                     facing = Bool.random() ? 1 : -1
                     speed = facing * 28 * paceMultiplier
@@ -452,12 +510,16 @@ final class CatView: NSView {
                     moodTimer = Double.random(in: 2...5)
                     speak("Soft landing.", for: 1.6)
                 } else {
+                    adventureRect = nil
+                    adventureWindowID = nil
+                    lockedScreen = nil
                     mood = .idle
                     targetSpeed = 0
                     moodTimer = Double.random(in: 0.5...1.2)
                 }
                 fallLandingY = nil
                 fallLandingSurface = nil
+                fallLandingWindowID = nil
             }
 
         case .seekingWindow:
@@ -543,6 +605,8 @@ final class CatView: NSView {
                 origin.y = ground
                 rotation = 0
                 adventureRect = nil
+                adventureWindowID = nil
+                lockedScreen = nil
                 mood = .idle
                 speed = 0
                 targetSpeed = 0
@@ -639,6 +703,81 @@ final class CatView: NSView {
         if abs(cur.x - origin.x) > 0.05 || abs(cur.y - origin.y) > 0.05 {
             win.setFrameOrigin(origin)
         }
+
+        watchProgress(dt, at: origin, ground: ground)
+    }
+
+    /// True whenever Smokey is anywhere other than the desktop floor.
+    private var isAirborne: Bool {
+        switch mood {
+        case .walking, .idle, .sleeping, .held: return false
+        default: return true
+        }
+    }
+
+    /// Notices when a climb has quietly stopped working and bails out.
+    private func watchProgress(_ dt: Double, at origin: CGPoint, ground: CGFloat) {
+        guard isAirborne, mood != .falling else {
+            stalledFor = 0
+            previousOrigin = origin
+            return
+        }
+
+        stateAge += dt
+        if let previous = previousOrigin,
+           hypot(origin.x - previous.x, origin.y - previous.y) < 0.4 {
+            stalledFor += dt
+        } else {
+            stalledFor = 0
+        }
+        previousOrigin = origin
+
+        // Three seconds without moving, or a minute in one pose, means the
+        // target is gone or was never reachable.
+        if stalledFor > 3 || stateAge > 60 {
+            bailToFloor(reason: stalledFor > 3 ? "Stuck! Jumping down."
+                                               : "Enough climbing.")
+        }
+    }
+
+    private func bailToFloor(reason: String) {
+        adventureRect = nil
+        adventureWindowID = nil
+        lockedScreen = nil
+        rotation = 0
+        speed = 0
+        targetSpeed = 0
+        prepareFallLanding()
+        mood = .falling
+        vy = 0
+        speak(reason, for: 1.8)
+    }
+
+    /// Keeps the stored rect in step with the real window: Smokey rides along
+    /// when it is dragged, and gets off when it closes or is resized away.
+    private func revalidateSurface(_ dt: Double) {
+        guard adventureWindowID != nil, let known = adventureRect else { return }
+        sinceSurfaceCheck += dt
+        guard sinceSurfaceCheck >= 0.5 else { return }
+        sinceSurfaceCheck = 0
+
+        guard let live = liveAdventureRect() else {
+            bailToFloor(reason: "It vanished!")
+            return
+        }
+        guard live != known else { return }
+
+        adventureRect = live
+        // Standing on the top edge, follow the window sideways so he stays put
+        // relative to whatever he is sitting on.
+        if mood == .windowTop, let win = window {
+            let dx = live.midX - known.midX
+            if abs(dx) > 0.5 {
+                win.setFrameOrigin(NSPoint(x: win.frame.origin.x + dx,
+                                           y: win.frame.origin.y))
+                previousOrigin = nil
+            }
+        }
     }
 
     private func applyWallPose(to origin: inout CGPoint, edge: CGFloat,
@@ -657,6 +796,8 @@ final class CatView: NSView {
 
     private func returnToFloor(on screen: NSScreen) {
         adventureRect = nil
+        adventureWindowID = nil
+        lockedScreen = nil
         rotation = 0
         mood = .walking
         let direction: CGFloat = Bool.random() ? 1 : -1
@@ -679,6 +820,7 @@ final class CatView: NSView {
             }
         }
 
+        guard !externalChatter else { return }
         randomSpeechTimer -= dt
         if randomSpeechTimer <= 0 {
             if mood == .idle || mood == .walking || mood == .windowTop {
@@ -726,8 +868,9 @@ final class CatView: NSView {
     private func tryBeginWindowAdventure(on screen: NSScreen) -> Bool {
         let currentX = window?.frame.midX ?? screen.frame.midX
         let floor = screen.visibleFrame.minY
-        let candidates: [(rect: CGRect, startsLeft: Bool, distance: CGFloat)] =
-            windowSurfaces(on: screen).compactMap { rect in
+        let candidates: [(surface: WindowSurface, startsLeft: Bool, distance: CGFloat)] =
+            windowSurfaces(on: screen).compactMap { surface in
+                let rect = surface.rect
                 guard rect.minY <= floor + 90,
                       rect.maxY > floor + 150,
                       rect.maxY < screen.visibleFrame.maxY - 100 else {
@@ -735,7 +878,7 @@ final class CatView: NSView {
                 }
                 let leftDistance = abs(currentX - rect.minX)
                 let rightDistance = abs(currentX - rect.maxX)
-                return (rect, leftDistance <= rightDistance,
+                return (surface, leftDistance <= rightDistance,
                         min(leftDistance, rightDistance))
             }.sorted { $0.distance < $1.distance }
 
@@ -743,7 +886,8 @@ final class CatView: NSView {
             return false
         }
 
-        adventureRect = choice.rect
+        adventureRect = choice.surface.rect
+        adventureWindowID = choice.surface.id
         adventureStartsLeft = choice.startsLeft
         mood = .seekingWindow
         moodTimer = 20
@@ -751,7 +895,25 @@ final class CatView: NSView {
         return true
     }
 
-    private func windowSurfaces(on screen: NSScreen) -> [CGRect] {
+    /// A climbable window, kept with its id so the live rect can be re-read
+    /// while Smokey is standing on it.
+    struct WindowSurface {
+        var id: CGWindowID
+        var rect: CGRect
+    }
+
+    /// Re-reads the rect of the window Smokey is currently attached to.
+    /// Returns nil once that window is closed, hidden, or no longer usable.
+    private func liveAdventureRect() -> CGRect? {
+        guard let id = adventureWindowID,
+              let screen = lockedScreen ?? window?.screen ?? NSScreen.main
+        else { return nil }
+        return windowSurfaces(on: screen, ignoringFrontmost: false)
+            .first { $0.id == id }?.rect
+    }
+
+    private func windowSurfaces(on screen: NSScreen,
+                                ignoringFrontmost: Bool = true) -> [WindowSurface] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let raw = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
                 as? [[String: Any]] else {
@@ -761,13 +923,20 @@ final class CatView: NSView {
         let desktopTop = NSScreen.screens.map { $0.frame.maxY }.max()
             ?? screen.frame.maxY
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        // Leave the window the user is actually typing in alone.
+        let frontPID = ignoringFrontmost
+            ? NSWorkspace.shared.frontmostApplication?.processIdentifier
+            : nil
+        let visible = screen.visibleFrame
 
         return raw.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   let ownerPID = info[kCGWindowOwnerPID as String] as? Int,
                   ownerPID != Int(ownPID),
+                  ownerPID != frontPID.map({ Int($0) }),
                   let owner = info[kCGWindowOwnerName as String] as? String,
                   !["Dock", "Window Server", "Smokey"].contains(owner),
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.9,
                   let rawBounds = info[kCGWindowBounds as String] as? NSDictionary else {
                 return nil
             }
@@ -782,11 +951,18 @@ final class CatView: NSView {
                               y: desktopTop - cgRect.maxY,
                               width: cgRect.width,
                               height: cgRect.height)
+            // The top edge has to be somewhere Smokey can actually stand: on
+            // this screen, below the menu bar, and above the floor. Full-height
+            // and full-screen windows have no reachable ledge.
             guard rect.width >= 300, rect.height >= 180,
-                  rect.intersects(screen.frame) else {
+                  rect.intersects(visible),
+                  rect.maxY < visible.maxY - 40,
+                  rect.maxY > visible.minY + 120,
+                  rect.height < visible.height - 20,
+                  let number = info[kCGWindowNumber as String] as? Int else {
                 return nil
             }
-            return rect
+            return WindowSurface(id: CGWindowID(number), rect: rect)
         }
     }
 
@@ -802,16 +978,19 @@ final class CatView: NSView {
         var landingRect: CGRect?
 
         if exploresWindows {
-            for rect in windowSurfaces(on: screen) {
+            for surface in windowSurfaces(on: screen) {
+                let rect = surface.rect
                 let surfaceY = rect.maxY
                 if catX > rect.minX + 24, catX < rect.maxX - 24,
                    surfaceY <= currentPaw + 2, surfaceY > landingSurfaceY {
                     landingSurfaceY = surfaceY
                     landingRect = rect
+                    fallLandingWindowID = surface.id
                 }
             }
         }
 
+        if landingRect == nil { fallLandingWindowID = nil }
         fallLandingY = landingSurfaceY - pawY
         fallLandingSurface = landingRect
     }
@@ -842,6 +1021,10 @@ final class CatView: NSView {
     // MARK: Input
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let handler = doubleClickHandler {
+            handler(event)
+            return
+        }
         let p = NSEvent.mouseLocation
         dragOffset = NSPoint(x: p.x - (window?.frame.minX ?? 0),
                              y: p.y - (window?.frame.minY ?? 0))
@@ -860,6 +1043,8 @@ final class CatView: NSView {
         rotation = 0
         speed = 0; targetSpeed = 0
         adventureRect = nil
+        adventureWindowID = nil
+        lockedScreen = nil
         win.setFrameOrigin(NSPoint(x: p.x - dragOffset.x, y: p.y - dragOffset.y))
     }
 
@@ -868,8 +1053,13 @@ final class CatView: NSView {
         prepareFallLanding()
         mood = .falling
         vy = dragging ? 0 : 190          // a plain click gets a small hop
-        speak(dragging ? "Wheee!" : (Bool.random() ? "Mrrp!" : "Boop!"),
-              for: 1.4)
+        if dragging {
+            speak("Wheee!", for: 1.4)
+        } else if let petHandler {
+            petHandler()
+        } else {
+            speak(Bool.random() ? "Mrrp!" : "Boop!", for: 1.4)
+        }
         dragging = false
     }
 
@@ -891,6 +1081,20 @@ final class CatView: NSView {
         speak("Hi! Good to see you.", for: 2.6)
     }
 
+    /// Speaks a line from one of the awareness modules. Urgent lines also wake
+    /// him up and jolt him, so a warning is hard to miss.
+    func announce(_ remark: SmokeyRemark) {
+        if remark.urgent {
+            surprise = 1
+            squash = 0.9
+            if mood == .sleeping {
+                mood = .idle
+                moodTimer = 2
+            }
+        }
+        speak(remark.text, for: remark.duration)
+    }
+
     func comeHere() {
         guard let win = window, let screen = win.screen ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame
@@ -904,6 +1108,8 @@ final class CatView: NSView {
         speed = 0
         targetSpeed = 0
         adventureRect = nil
+        adventureWindowID = nil
+        lockedScreen = nil
         moodTimer = 1.5
         speak("Here I am!", for: 2)
     }
