@@ -1,0 +1,94 @@
+name: Release
+
+# Push a tag like v2.1.0 to publish a GitHub Release with ready-to-run builds:
+#   Smokey-macOS.zip        universal app (Apple silicon + Intel), macOS 12+
+#   Smokey-Windows-x64.zip  self-contained SmokeyPet.exe, no .NET install needed
+#   SHA256SUMS.txt
+#
+# Pull requests that touch the packaging run the same builds without
+# publishing, so a broken release is caught before the tag.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "build.sh"
+      - "windows/SmokeyPet.csproj"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal app bundle
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="0.0.0-dev"; fi
+          chmod +x build.sh
+          VERSION="$VERSION" UNIVERSAL=1 ./build.sh
+      - name: Check it runs on both kinds of Mac
+        run: lipo -archs Smokey.app/Contents/MacOS/Smokey | grep -q "x86_64 arm64"
+      - name: Zip
+        run: ditto -c -k --sequesterRsrc --keepParent Smokey.app Smokey-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smokey-macOS
+          path: Smokey-macOS.zip
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Version from the tag
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.0-dev' }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Publish self-contained single-file app
+        run: >-
+          dotnet publish .\windows\SmokeyPet.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:EnableCompressionInSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:Version=${{ env.VERSION }}
+          -o .\artifacts\windows
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path .\artifacts\windows\SmokeyPet.exe -DestinationPath .\Smokey-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smokey-Windows-x64
+          path: Smokey-Windows-x64.zip
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --title "Smokey $GITHUB_REF_NAME"
+          --notes-file .github/release-notes.md
+          --verify-tag

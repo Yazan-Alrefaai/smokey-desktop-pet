@@ -8,14 +8,28 @@ APP="Smokey.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
-swiftc -swift-version 5 -O \
-  Cat.swift Persistence.swift SystemWatch.swift WorkCompanion.swift \
-  QuickActions.swift Personality.swift main.swift \
-  -framework Cocoa -framework ServiceManagement -framework IOKit \
-  -framework Network \
-  -o "$APP/Contents/MacOS/Smokey"
+SOURCES=(Cat.swift Persistence.swift SystemWatch.swift WorkCompanion.swift
+         QuickActions.swift Personality.swift main.swift)
+FRAMEWORKS=(-framework Cocoa -framework ServiceManagement -framework IOKit
+            -framework Network)
+VERSION="${VERSION:-2.0}"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+if [[ "${UNIVERSAL:-0}" == "1" ]]; then
+  # One binary for Apple silicon and Intel Macs. This is what releases ship.
+  SLICES="$(mktemp -d)"
+  for arch in arm64 x86_64; do
+    swiftc -swift-version 5 -O -target "$arch-apple-macos12.0" \
+      "${SOURCES[@]}" "${FRAMEWORKS[@]}" -o "$SLICES/Smokey-$arch"
+  done
+  lipo -create "$SLICES/Smokey-arm64" "$SLICES/Smokey-x86_64" \
+    -output "$APP/Contents/MacOS/Smokey"
+  rm -rf "$SLICES"
+else
+  swiftc -swift-version 5 -O "${SOURCES[@]}" "${FRAMEWORKS[@]}" \
+    -o "$APP/Contents/MacOS/Smokey"
+fi
+
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -24,8 +38,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key>       <string>Smokey</string>
     <key>CFBundleExecutable</key>        <string>Smokey</string>
     <key>CFBundleIdentifier</key>        <string>local.smokey.pet</string>
-    <key>CFBundleVersion</key>           <string>2.0</string>
-    <key>CFBundleShortVersionString</key><string>2.0</string>
+    <key>CFBundleVersion</key>           <string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>
     <key>LSMinimumSystemVersion</key>    <string>12.0</string>
     <key>LSUIElement</key>               <true/>

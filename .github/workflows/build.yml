@@ -23,6 +23,10 @@ jobs:
         run: |
           swiftc -swift-version 5 Cat.swift preview/main.swift -o preview_render
           ./preview_render
+      - name: Render README animation frames
+        run: |
+          swiftc -swift-version 5 -O Cat.swift preview/animation/main.swift -o animate_render
+          ./animate_render "$RUNNER_TEMP/frames"
       - name: Archive app bundle
         run: ditto -c -k --sequesterRsrc --keepParent Smokey.app Smokey-macOS.zip
       - uses: actions/upload-artifact@v4

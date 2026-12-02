@@ -8,3 +8,4 @@ windows/obj/
 *.user
 *.suo
 *.pdb
+animate_render
